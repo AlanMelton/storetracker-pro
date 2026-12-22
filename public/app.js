@@ -340,11 +340,13 @@ let editing = ""; // "bay:CODE" or "person:ID" while that row is open in Setup
 function setupView(){
   if ($("#addBay") && document.activeElement?.closest("form")) return;
   $("#view").innerHTML = `<h2>Bays</h2>
+    <h3>Add an engineer bay</h3>
+    <form id="addEng" class="row card"><input id="en" class="grow" placeholder="Engineer's name" required maxlength="40" aria-label="Engineer's name"><input id="er" class="grow" value="Engineers" required maxlength="40" aria-label="Rack or area"><button class="primary">Add engineer bay</button></form>
+    <h3>Add a numbered bay</h3>
     <form id="addBay" class="row card"><input id="bc" class="grow" placeholder="Bay code, e.g. M-05" required pattern="[A-Za-z0-9\\-]+" title="Letters, numbers and hyphens" aria-label="Bay code">
       <select id="bs" aria-label="Size">${SIZES.map(s=>`<option>${s}</option>`).join("")}</select>
       <input id="br" class="grow" placeholder="Row, e.g. Rack A" required aria-label="Row"><button class="primary">Add bay</button></form>
     <div class="card">${bays.map(b=> editing === "bay:"+b.code ? `<form class="row" style="padding:4px 0" data-bayform="${esc(b.code)}">${b.size === "ENG" ? `<input class="grow" data-label value="${esc(nameOf(b.code))}" required maxlength="40" aria-label="Engineer name">` : `<strong class="grow">${esc(b.code)}</strong><select aria-label="Size">${SIZES.map(z=>`<option${z===b.size?" selected":""}>${z}</option>`).join("")}</select>`}<input data-rackname value="${esc(b.row)}" required maxlength="40" aria-label="Rack"><button class="primary">Save</button><button type="button" data-cancel>Cancel</button></form>` : `<div class="row" style="padding:4px 0"><span class="grow"><strong>${esc(nameOf(b.code))}</strong> · ${sizeText(b)} · ${esc(b.row)}</span><button data-edit="bay:${esc(b.code)}">Edit</button><button class="danger" data-bay="${esc(b.code)}">Delete</button></div>`).join("") || "No bays yet."}</div>
-    <form id="addEng" class="row card"><input id="en" class="grow" placeholder="Engineer's name" required maxlength="40" aria-label="Engineer's name"><input id="er" class="grow" value="Engineers" required maxlength="40" aria-label="Rack or area"><button class="primary">Add engineer bay</button></form>
     <h3>Rack order</h3>
     <div class="card">${[...new Set(bays.map(b=>b.row))].map((row,i,all)=>`<div class="row" style="padding:4px 0"><span class="grow">${esc(row)}</span><button data-move="${i}" data-by="-1" aria-label="Move ${esc(row)} up"${i?"":" disabled"}>▲</button><button data-move="${i}" data-by="1" aria-label="Move ${esc(row)} down"${i<all.length-1?"":" disabled"}>▼</button></div>`).join("") || "No racks yet."}</div>
     <h3>People</h3>
