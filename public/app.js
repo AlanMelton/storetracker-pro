@@ -14,7 +14,9 @@ const toItem = r => ({id:r.id, bay:r.bay || r.bay_label, job:r.job, po:r.po, by:
 const active = code => items.filter(i => i.bay === code).sort((a,b)=>a.at-b.at);
 const when = t => t ? new Date(t).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}) : "";
 const slug = code => "bay-" + code;
-const sortBays = () => bays.sort((a,b)=>a.row.localeCompare(b.row) || SIZES.indexOf(a.size)-SIZES.indexOf(b.size) || a.code.localeCompare(b.code,undefined,{numeric:true}));
+// racks follow the order saved in Setup; new ones go to the end, alphabetically
+const rackPos = r => { const i = (look.rackOrder || []).indexOf(r); return i < 0 ? 1e6 : i; };
+const sortBays = () => bays.sort((a,b)=>rackPos(a.row)-rackPos(b.row) || a.row.localeCompare(b.row) || SIZES.indexOf(a.size)-SIZES.indexOf(b.size) || a.code.localeCompare(b.code,undefined,{numeric:true}));
 const matches = (i,q) => [i.job,i.po,i.by,i.removedBy].some(v => String(v||"").toLowerCase().includes(q));
 const route = () => location.hash.slice(1) || (admin() ? "map" : "scan");
 
@@ -66,9 +68,9 @@ async function refresh(){
   const next = JSON.stringify([b.data,i.data,l.data,p.data]);
   if (next === refresh.last) return;
   refresh.last = next;
+  look = l.data.data || {};
   bays = b.data.map(x => ({code:x.code, size:x.size, row:x.rack})); sortBays();
   items = i.data.map(toItem);
-  look = l.data.data || {};
   people = p.data.sort((a,b)=>a.name.localeCompare(b.name));
   loaded = true; applyLook(); render();
 }
@@ -247,6 +249,8 @@ function setupView(){
       <select id="bs" aria-label="Size">${SIZES.map(s=>`<option>${s}</option>`).join("")}</select>
       <input id="br" class="grow" placeholder="Row, e.g. Rack A" required aria-label="Row"><button class="primary">Add bay</button></form>
     <div class="card">${bays.map(b=>`<div class="row" style="padding:4px 0"><span class="grow"><strong>${esc(b.code)}</strong> · ${b.size} · ${esc(b.row)}</span><button class="danger" data-bay="${esc(b.code)}">Delete</button></div>`).join("") || "No bays yet."}</div>
+    <h3>Rack order</h3>
+    <div class="card">${[...new Set(bays.map(b=>b.row))].map((row,i,all)=>`<div class="row" style="padding:4px 0"><span class="grow">${esc(row)}</span><button data-move="${i}" data-by="-1" aria-label="Move ${esc(row)} up"${i?"":" disabled"}>▲</button><button data-move="${i}" data-by="1" aria-label="Move ${esc(row)} down"${i<all.length-1?"":" disabled"}>▼</button></div>`).join("") || "No racks yet."}</div>
     <h3>People</h3>
     <form id="addP" class="row card"><input id="pn" class="grow" placeholder="Name" required aria-label="Name"><input id="pp" inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="4-digit PIN" required autocomplete="off" aria-label="4-digit PIN"><button class="primary">Add person</button></form>
     <div class="card">${people.map(p=>`<form class="row" style="padding:4px 0" data-pin="${esc(p.id)}"><span class="grow">${esc(p.name)} </span><input id="np-${esc(p.id)}" inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="New PIN" required autocomplete="off" style="width:110px" aria-label="New PIN for ${esc(p.name)}"><button>Save PIN</button><button type="button" class="danger" data-p="${esc(p.id)}">Delete</button></form>`).join("") || "No people yet."}</div>
@@ -260,7 +264,7 @@ function setupView(){
     </form>`;
   document.querySelectorAll("[data-colour]").forEach(i => i.onchange = () => { i.blur(); saveLook({[i.dataset.colour]:i.value}); });
   document.querySelectorAll("[data-rack]").forEach(i => i.onchange = () => { i.blur(); saveLook({racks:{...look.racks, [i.dataset.rack]:i.value}}); });
-  $("#defaults").onclick = e => { e.target.blur(); run(sb.from("settings").update({data:look.logo ? {logo:look.logo} : {}}).eq("id",1)).then(refresh); };
+  $("#defaults").onclick = e => { e.target.blur(); run(sb.from("settings").update({data:{...(look.logo && {logo:look.logo}), ...(look.rackOrder && {rackOrder:look.rackOrder})}}).eq("id",1)).then(refresh); };
   $("#noLogo") && ($("#noLogo").onclick = e => { e.target.blur(); saveLook({logo:""}); });
   $("#logoFile").onchange = async e => {
     const file = e.target.files[0]; if (!file) return;
@@ -279,6 +283,11 @@ function setupView(){
     if (res.error) return say(res.error);
     form.reset(); document.activeElement?.blur(); say(ok); await refresh();
   };
+  document.querySelectorAll("[data-move]").forEach(btn => btn.onclick = () => {
+    const order = [...new Set(bays.map(b=>b.row))], i = Number(btn.dataset.move), j = i + Number(btn.dataset.by);
+    [order[i], order[j]] = [order[j], order[i]];
+    btn.blur(); saveLook({rackOrder:order});
+  });
   document.querySelectorAll("[data-pin]").forEach(form => form.onsubmit = e => {
     e.preventDefault(); person(form.dataset.pin, null, form.querySelector("input").value, form, "PIN saved.");
   });

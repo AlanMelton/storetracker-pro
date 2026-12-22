@@ -46,3 +46,4 @@ label.check input{width:22px;height:22px;flex:none}
 .lab canvas{display:block;width:150px;height:150px}
 .signout{margin-top:32px;background:none;border:0;color:var(--mute);text-decoration:underline;padding:8px 0}
 @media print{h1,nav,.noprint,#msg,.signout,.brand{display:none!important}body{background:#fff}.lab{break-inside:avoid;border-color:#999}.lab h2{color:#000}.lab canvas{width:55mm;height:55mm}}
+button:disabled{opacity:.35;cursor:default}
