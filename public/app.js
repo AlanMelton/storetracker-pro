@@ -19,7 +19,7 @@ function engineerCode(name){
   while (bays.some(b => b.code === code)) code = `${base}-${n++}`;
   return code;
 }
-const toItem = r => ({id:r.id, bay:r.bay || r.bay_label, job:r.job, po:r.po, by:r.added_by, at:Date.parse(r.added_at), active:!r.removed_at, removedBy:r.removed_by, removedAt:r.removed_at && Date.parse(r.removed_at)});
+const toItem = r => ({id:r.id, bay:r.bay || r.bay_label, job:r.job, po:r.po, by:r.added_by, at:Date.parse(r.added_at), active:!r.removed_at, removedBy:r.removed_by, movedTo:r.moved_to, movedFrom:r.moved_from, removedAt:r.removed_at && Date.parse(r.removed_at)});
 const active = code => items.filter(i => i.bay === code).sort((a,b)=>a.at-b.at);
 const when = t => t ? new Date(t).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}) : "";
 const slug = code => "bay-" + code;
@@ -246,7 +246,7 @@ function drawMap(){
   let h = "";
   if (q) {
     const hits = items.concat(history || []).filter(i => matches(i,q));
-    h += `<h3>${hits.length} result${hits.length===1?"":"s"}</h3>` + hits.slice(0,100).map(i => `<div class="card row"><div class="grow"><strong>Bay ${esc(nameOf(i.bay))}</strong> · Job ${esc(i.job)} · PO ${esc(i.po)}<br><span class="muted">In: ${esc(i.by)}, ${when(i.at)}${i.active?"":` · Out: ${esc(i.removedBy)}, ${when(i.removedAt)}`}</span></div>${i.active?`<a href="#${slug(esc(i.bay))}">Open bay</a>`:`<span class="muted">Removed</span>`}</div>`).join("");
+    h += `<h3>${hits.length} result${hits.length===1?"":"s"}</h3>` + hits.slice(0,100).map(i => `<div class="card row"><div class="grow"><strong>Bay ${esc(nameOf(i.bay))}</strong> · Job ${esc(i.job)} · PO ${esc(i.po)}<br><span class="muted">In: ${esc(i.by)}, ${when(i.at)}${i.movedFrom?` (from ${esc(nameOf(i.movedFrom))})`:""}${i.active?"":` · ${i.movedTo?`Moved to ${esc(nameOf(i.movedTo))} by`:"Out:"} ${esc(i.removedBy)}, ${when(i.removedAt)}`}</span></div>${i.active?`<a href="#${slug(esc(i.bay))}">Open bay</a>`:`<span class="muted">${i.movedTo?"Moved":"Removed"}</span>`}</div>`).join("");
   }
   h += `<div class="stats"><span><i class="dot" style="background:var(--free)"></i>${bays.length-taken} free</span><span><i class="dot" style="background:var(--taken)"></i>${taken} taken</span></div>`;
   if (!bays.length) h += `<p class="card">No bays yet.${admin()?` Add them under <a href="#setup">Setup</a>.`:""}</p>`;
@@ -267,7 +267,7 @@ function bayView(code){
   const b = bays.find(x => x.code === code);
   if (!b) { $("#view").innerHTML = `<p class="card">Bay ${esc(code)} doesn't exist. <a href="#map">Back to the map</a></p>`; return; }
   // keep what's being typed when another device updates the data
-  const keep = $("#view").dataset.bay === code && $("#in") ? {pin:$("#pin").value, job:$("#job").value, po:$("#po").value, focus:document.activeElement?.id, ticked:[...document.querySelectorAll("[name=po]:checked")].map(x=>x.value)} : null;
+  const keep = $("#view").dataset.bay === code && $("#in") ? {dest:$("#dest")?.value || "", pin:$("#pin").value, job:$("#job").value, po:$("#po").value, focus:document.activeElement?.id, ticked:[...document.querySelectorAll("[name=po]:checked")].map(x=>x.value)} : null;
   const list = active(code);
   $("#view").dataset.bay = code;
   $("#view").innerHTML = `<div class="form">
@@ -280,9 +280,10 @@ function bayView(code){
       <label>PO number<input id="po" required autocomplete="off"></label>
       <button class="primary">Book into bay ${esc(nameOf(code))}</button></form>
     <div class="card form"><h2>Take equipment out</h2>
-      ${list.length ? list.map(i=>`<label class="check"><input type="checkbox" name="po" value="${esc(i.id)}"><span><strong>PO ${esc(i.po)}</strong> · Job ${esc(i.job)}<br><span class="muted">${esc(i.by)}, ${when(i.at)}</span></span></label>`).join("") + `<button type="button" class="primary" id="take">Take selected POs</button><button type="button" class="danger" id="all">Remove all equipment</button>` : `<p class="muted">This bay is empty.</p>`}
+      ${list.length ? list.map(i=>`<label class="check"><input type="checkbox" name="po" value="${esc(i.id)}"><span><strong>PO ${esc(i.po)}</strong> · Job ${esc(i.job)}<br><span class="muted">${esc(i.by)}, ${when(i.at)}</span></span></label>`).join("") + `<button type="button" class="primary" id="take">Take selected POs</button><button type="button" class="danger" id="all">Remove all equipment</button><label>Transfer to<select id="dest"><option value="">Choose a bay</option>${bays.filter(x=>x.code!==code).map(x=>`<option value="${esc(x.code)}">${esc(nameOf(x.code))}${active(x.code).length?" (taken)":""}</option>`).join("")}</select></label><button type="button" id="move">Transfer selected POs</button><button type="button" id="moveAll">Transfer all</button>` : `<p class="muted">This bay is empty.</p>`}
     </div></div>`;
   if (keep) {
+    if ($("#dest")) $("#dest").value = keep.dest;
     $("#pin").value = keep.pin; $("#job").value = keep.job; $("#po").value = keep.po;
     document.querySelectorAll("[name=po]").forEach(x => x.checked = keep.ticked.includes(x.value));
     if (keep.focus) document.getElementById(keep.focus)?.focus();
@@ -313,7 +314,20 @@ function bayView(code){
     if ($("#pin")) $("#pin").value = $("#hello").textContent = "";
     say(`${res.removed} PO${res.removed===1?"":"s"} removed from bay ${nameOf(code)} by ${res.name}.`); await refresh(); done();
   };
+  const move = async ids => {
+    const dest = $("#dest").value;
+    if (!ids.length) return say("Tick the POs you're transferring.");
+    if (!dest) { $("#dest").focus(); return say("Choose the bay to transfer to."); }
+    const pin = readPin(); if (!pin) return;
+    const {data, error} = await sb.rpc("move_items", {p_pin:pin, p_ids:ids, p_bay:dest});
+    if (error) return say(error.code === "PGRST202" ? "Run the database update first, then try again." : "Not saved. Check the Wi-Fi and try again.");
+    if (data.error) { $("#pin").value = $("#hello").textContent = ""; return say(data.error); }
+    if ($("#pin")) $("#pin").value = $("#hello").textContent = "";
+    say(`${data.moved} PO${data.moved===1?"":"s"} transferred to ${nameOf(dest)} by ${data.name}.`); await refresh(); done();
+  };
   if (list.length) {
+    $("#move").onclick = () => move([...document.querySelectorAll("[name=po]:checked")].map(x=>x.value));
+    $("#moveAll").onclick = () => move(list.map(i=>i.id));
     $("#take").onclick = () => { const ids = [...document.querySelectorAll("[name=po]:checked")].map(x=>x.value); ids.length ? remove(ids) : say("Tick the POs you're taking."); };
     let armed = false;
     $("#all").onclick = e => { if (!armed) { armed = true; e.target.textContent = `Tap again to remove all ${list.length}`; return; } remove(list.map(i=>i.id)); };
