@@ -31,7 +31,7 @@ const route = () => location.hash.slice(1) || (admin() ? "map" : "scan");
 
 const hex = v => /^#[0-9a-f]{6}$/i.test(v || "") ? v : "";
 const textOn = h => { const n = parseInt(h.slice(1),16); return (n>>16)*.299 + (n>>8&255)*.587 + (n&255)*.114 > 150 ? "#000000" : "#ffffff"; };
-const COLOURS = [["title","Main title","--fg"],["sub","Subtitles","--fg"],["accent","Buttons and tabs","--accent"],["free","Free bays","--free"],["taken","Used bays","--taken"]];
+const COLOURS = [["sub","Subtitles","--fg"],["accent","Buttons and tabs","--accent"],["free","Free bays","--free"],["taken","Used bays","--taken"]];
 
 function applyLook(){
   const st = document.documentElement.style;
