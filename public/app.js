@@ -1,0 +1,342 @@
+
+// StoreTracker Pro
+const APP_URL = location.origin + "/";
+let sb = null, role = "", timerId = 0;
+const SIZES = ["XS","S","M","L","XL"];
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let bays = [], people = [], items = [], look = {}, history = null, query = "", loaded = false;
+let stream = null, camUsed = false, scanned = false, back = 0;
+
+function say(t){ const m=$("#msg"); m.textContent=t; m.hidden=false; clearTimeout(say.t); say.t=setTimeout(()=>m.hidden=true,4000); }
+const admin = () => role === "admin";
+const toItem = r => ({id:r.id, bay:r.bay || r.bay_label, job:r.job, po:r.po, by:r.added_by, at:Date.parse(r.added_at), active:!r.removed_at, removedBy:r.removed_by, removedAt:r.removed_at && Date.parse(r.removed_at)});
+const active = code => items.filter(i => i.bay === code).sort((a,b)=>a.at-b.at);
+const when = t => t ? new Date(t).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}) : "";
+const slug = code => "bay-" + code;
+const sortBays = () => bays.sort((a,b)=>a.row.localeCompare(b.row) || SIZES.indexOf(a.size)-SIZES.indexOf(b.size) || a.code.localeCompare(b.code,undefined,{numeric:true}));
+const matches = (i,q) => [i.job,i.po,i.by,i.removedBy].some(v => String(v||"").toLowerCase().includes(q));
+const route = () => location.hash.slice(1) || (admin() ? "map" : "scan");
+
+const hex = v => /^#[0-9a-f]{6}$/i.test(v || "") ? v : "";
+const textOn = h => { const n = parseInt(h.slice(1),16); return (n>>16)*.299 + (n>>8&255)*.587 + (n&255)*.114 > 150 ? "#000000" : "#ffffff"; };
+const COLOURS = [["title","Main title","--fg"],["sub","Subtitles","--fg"],["accent","Buttons and tabs","--accent"],["free","Free bays","--free"],["taken","Used bays","--taken"]];
+
+function applyLook(){
+  const st = document.documentElement.style;
+  const put = (k,v) => v ? st.setProperty(k,v) : st.removeProperty(k);
+  for (const [key] of COLOURS) put("--"+key, hex(look[key]));
+  for (const k of ["free","taken","accent"]) put("--on-"+k, hex(look[k]) && textOn(look[k]));
+  const img = $("#logo"), ok = String(look.logo||"").startsWith("data:image/");
+  if (ok) img.src = look.logo;
+  img.hidden = !ok;
+}
+
+// runs a database call; shows a message and returns null if it fails
+async function run(query){
+  try {
+    const {data, error} = await query;
+    if (error) throw error;
+    return data ?? true;
+  } catch { say("Not saved. Check the Wi-Fi and try again."); return null; }
+}
+
+// PIN functions answer with {error} when the PIN is wrong
+async function pinCall(fn, args){
+  const res = await run(sb.rpc(fn, args));
+  if (!res) return null;
+  if (res.error) { say(res.error); if ($("#pin")) { $("#pin").value = ""; $("#hello").textContent = ""; $("#pin").focus(); } return null; }
+  return res;
+}
+const readPin = () => { const pin = $("#pin").value; if (/^\d{4}$/.test(pin)) return pin; say("Enter your 4-digit PIN."); $("#pin").focus(); return ""; };
+
+async function saveLook(change){
+  const next = {...look, ...change};
+  if (await run(sb.from("settings").update({data:next}).eq("id",1))) refresh();
+}
+
+async function refresh(){
+  const [b, i, l, p] = await Promise.all([
+    sb.from("bays").select("code,size,rack"),
+    sb.from("items").select("*").is("removed_at", null).limit(1000),
+    sb.from("settings").select("data").eq("id",1).single(),
+    admin() ? sb.from("people").select("id,name") : {data:[]}
+  ]);
+  if (b.error || i.error || l.error || p.error) { say("Can't reach the stock data. Check the Wi-Fi."); return; }
+  const next = JSON.stringify([b.data,i.data,l.data,p.data]);
+  if (next === refresh.last) return;
+  refresh.last = next;
+  bays = b.data.map(x => ({code:x.code, size:x.size, row:x.rack})); sortBays();
+  items = i.data.map(toItem);
+  look = l.data.data || {};
+  people = p.data.sort((a,b)=>a.name.localeCompare(b.name));
+  loaded = true; applyLook(); render();
+}
+
+function render(){
+  let r = route();
+  if (!admin() && (r === "labels" || r === "setup")) r = "scan";
+  document.querySelectorAll("nav a").forEach(a => a.getAttribute("href")==="#"+r ? a.setAttribute("aria-current","page") : a.removeAttribute("aria-current"));
+  if (r !== "scan") stopCam();
+  if (!loaded) return;
+  if (r === "scan") scanView();
+  else if (r.startsWith("bay-")) bayView(r.slice(4));
+  else if (r === "labels" && admin()) labelsView();
+  else if (r === "setup" && admin()) setupView();
+  else mapView();
+}
+
+function stopCam(){ stream?.getTracks().forEach(t => t.stop()); stream = null; }
+
+function scanView(){
+  if ($("#cam")) return; // data updates must not restart the camera
+  $("#view").innerHTML = `<div class="form"><h2>Scan a bay label</h2>
+    <video id="cam" class="cam" playsinline muted hidden></video>
+    <button class="primary big" id="start">Open camera</button>
+    <p id="camMsg" class="muted">Or tap a bay on the <a href="#map">stores map</a>.</p></div>`;
+  $("#start").onclick = startCam;
+  if (camUsed) startCam();
+}
+
+async function startCam(){
+  const video = $("#cam"), button = $("#start");
+  button.hidden = true;
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}});
+    if (!video.isConnected || stream) return s.getTracks().forEach(t => t.stop());
+    stream = s; video.srcObject = s; video.hidden = false; await video.play(); camUsed = true;
+  } catch {
+    button.hidden = false;
+    $("#camMsg") && ($("#camMsg").textContent = "The camera isn't available. Open this page in the device's web browser and allow camera access.");
+    return;
+  }
+  const canvas = document.createElement("canvas"), c = canvas.getContext("2d", {willReadFrequently:true});
+  let ignored = "";
+  (function tick(){
+    if (!stream || !video.isConnected) return;
+    if (video.videoWidth) {
+      canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+      c.drawImage(video,0,0);
+      const hit = jsQR(c.getImageData(0,0,canvas.width,canvas.height).data, canvas.width, canvas.height);
+      if (hit && hit.data && hit.data !== ignored) {
+        const code = hit.data.match(/#bay-([A-Za-z0-9-]+)$/)?.[1];
+        if (code && bays.some(b => b.code === code)) { scanned = true; location.hash = slug(code); return; }
+        ignored = hit.data; say("That isn't a label for one of your bays.");
+      }
+    }
+    setTimeout(tick, 200);
+  })();
+}
+
+// after a scanned booking, return to the camera for the next person
+function done(){ if (scanned) back = setTimeout(() => location.hash = "scan", 2500); }
+
+function mapView(){
+  if (!$("#q")) {
+    $("#view").innerHTML = `<input id="q" class="search" type="search" placeholder="Search job number, PO number or user" aria-label="Search job number, PO number or user" value="${esc(query)}">
+      <label class="check" style="margin-top:8px"><input type="checkbox" id="old"> Include removed equipment</label><div id="results"></div>`;
+    $("#q").oninput = e => { query = e.target.value; drawMap(); };
+    $("#old").onchange = async e => {
+      if (!e.target.checked) { history = null; return drawMap(); }
+      const {data, error} = await sb.from("items").select("*").not("removed_at","is",null).order("removed_at",{ascending:false}).limit(1000);
+      if (error) { say("Couldn't load removed equipment. Try again."); e.target.checked = false; return; }
+      history = data.map(toItem); drawMap();
+    };
+    history = null;
+  }
+  drawMap();
+}
+
+function drawMap(){
+  const q = query.trim().toLowerCase();
+  const taken = bays.filter(b => active(b.code).length).length;
+  let h = "";
+  if (q) {
+    const hits = items.concat(history || []).filter(i => matches(i,q));
+    h += `<h3>${hits.length} result${hits.length===1?"":"s"}</h3>` + hits.slice(0,100).map(i => `<div class="card row"><div class="grow"><strong>Bay ${esc(i.bay)}</strong> · Job ${esc(i.job)} · PO ${esc(i.po)}<br><span class="muted">In: ${esc(i.by)}, ${when(i.at)}${i.active?"":` · Out: ${esc(i.removedBy)}, ${when(i.removedAt)}`}</span></div>${i.active?`<a href="#${slug(esc(i.bay))}">Open bay</a>`:`<span class="muted">Removed</span>`}</div>`).join("");
+  }
+  h += `<div class="stats"><span><i class="dot" style="background:var(--free)"></i>${bays.length-taken} free</span><span><i class="dot" style="background:var(--taken)"></i>${taken} taken</span></div>`;
+  if (!bays.length) h += `<p class="card">No bays yet.${admin()?` Add them under <a href="#setup">Setup</a>.`:""}</p>`;
+  for (const row of [...new Set(bays.map(b=>b.row))]) {
+    const rc = hex(look.racks?.[row]);
+    h += `<h3>${esc(row)}</h3><div class="rack"${rc ? ` style="background:${rc};border-color:${rc}"` : ""}>` + bays.filter(b=>b.row===row).map(b => {
+      const list = active(b.code), dim = q && !list.some(i=>matches(i,q));
+      return `<a class="bay ${b.size} ${list.length?"taken":"free"}${dim?" dim":""}" href="#${slug(esc(b.code))}"><span class="code">${esc(b.code)}</span>${list.length ? list.slice(0,3).map(i=>`<span>Job ${esc(i.job)} · PO ${esc(i.po)}</span>`).join("") + (list.length>3?`<span>+${list.length-3} more</span>`:"") : "<span>Free</span>"}</a>`;
+    }).join("") + `</div>`;
+  }
+  $("#results").innerHTML = h;
+}
+
+function bayView(code){
+  const b = bays.find(x => x.code === code);
+  if (!b) { $("#view").innerHTML = `<p class="card">Bay ${esc(code)} doesn't exist. <a href="#map">Back to the map</a></p>`; return; }
+  // keep what's being typed when another device updates the data
+  const keep = $("#view").dataset.bay === code && $("#in") ? {pin:$("#pin").value, job:$("#job").value, po:$("#po").value, focus:document.activeElement?.id, ticked:[...document.querySelectorAll("[name=po]:checked")].map(x=>x.value)} : null;
+  const list = active(code);
+  $("#view").dataset.bay = code;
+  $("#view").innerHTML = `<div class="form">
+    <div class="row"><h2>Bay ${esc(code)} (${b.size})</h2><span class="pill ${list.length?"taken":"free"}">${list.length?"Taken":"Free"}</span></div>
+    ${scanned ? `<a href="#scan">Scan a different bay</a>` : ""}
+    <label>Your 4-digit PIN<input id="pin" type="password" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+    <p id="hello" role="status" style="margin:0;font-weight:600"></p>
+    <form id="in" class="card form"><h2>Put equipment in</h2>
+      <label>Job number<input id="job" required autocomplete="off"></label>
+      <label>PO number<input id="po" required autocomplete="off"></label>
+      <button class="primary">Book into bay ${esc(code)}</button></form>
+    <div class="card form"><h2>Take equipment out</h2>
+      ${list.length ? list.map(i=>`<label class="check"><input type="checkbox" name="po" value="${esc(i.id)}"><span><strong>PO ${esc(i.po)}</strong> · Job ${esc(i.job)}<br><span class="muted">${esc(i.by)}, ${when(i.at)}</span></span></label>`).join("") + `<button type="button" class="primary" id="take">Take selected POs</button><button type="button" class="danger" id="all">Remove all equipment</button>` : `<p class="muted">This bay is empty.</p>`}
+    </div></div>`;
+  if (keep) {
+    $("#pin").value = keep.pin; $("#job").value = keep.job; $("#po").value = keep.po;
+    document.querySelectorAll("[name=po]").forEach(x => x.checked = keep.ticked.includes(x.value));
+    if (keep.focus) document.getElementById(keep.focus)?.focus();
+  }
+  const hello = async () => {
+    const pin = $("#pin").value;
+    if (pin.length !== 4) return $("#hello").textContent = "";
+    const res = await pinCall("identify_pin", {p_pin:pin});
+    if (res && $("#pin")?.value === pin) $("#hello").textContent = `Hello ${res.name}`;
+  };
+  $("#pin").oninput = hello;
+  $("#in").onsubmit = async e => {
+    e.preventDefault();
+    const job = $("#job").value.trim(), po = $("#po").value.trim();
+    if (!job || !po) return say("Enter both a job number and a PO number.");
+    const pin = readPin(); if (!pin) return;
+    const button = e.submitter; button.disabled = true;
+    const res = await pinCall("book_in", {p_pin:pin, p_bay:code, p_job:job, p_po:po});
+    button.disabled = false;
+    if (!res) return;
+    if ($("#job")) $("#job").value = $("#po").value = $("#pin").value = $("#hello").textContent = "";
+    say(`PO ${po} booked into bay ${code} by ${res.name}.`); await refresh(); done();
+  };
+  const remove = async ids => {
+    const pin = readPin(); if (!pin) return;
+    const res = await pinCall("take_out", {p_pin:pin, p_ids:ids});
+    if (!res) return;
+    if ($("#pin")) $("#pin").value = $("#hello").textContent = "";
+    say(`${res.removed} PO${res.removed===1?"":"s"} removed from bay ${code} by ${res.name}.`); await refresh(); done();
+  };
+  if (list.length) {
+    $("#take").onclick = () => { const ids = [...document.querySelectorAll("[name=po]:checked")].map(x=>x.value); ids.length ? remove(ids) : say("Tick the POs you're taking."); };
+    let armed = false;
+    $("#all").onclick = e => { if (!armed) { armed = true; e.target.textContent = `Tap again to remove all ${list.length}`; return; } remove(list.map(i=>i.id)); };
+  }
+}
+
+function drawQR(code, canvas){
+  const qr = qrcode(0,"M"); qr.addData(APP_URL + "#" + slug(code)); qr.make();
+  const n = qr.getModuleCount(), s = 8, pad = 4;
+  canvas.width = canvas.height = (n+pad*2)*s;
+  const c = canvas.getContext("2d"); c.fillStyle="#fff"; c.fillRect(0,0,canvas.width,canvas.height); c.fillStyle="#000";
+  for (let y=0;y<n;y++) for (let x=0;x<n;x++) if (qr.isDark(y,x)) c.fillRect((x+pad)*s,(y+pad)*s,s,s);
+}
+
+function labelsView(){
+  $("#view").innerHTML = `<p class="noprint">Print one label per bay. Scan it from the Scan screen, or with a phone camera, to open that bay.</p>
+    <p class="noprint"><button class="primary" id="print">Print labels</button></p>
+    <div class="labels">${bays.map(b=>`<div class="lab"><canvas data-c="${esc(b.code)}"></canvas><h2>${esc(b.code)} (${b.size})</h2></div>`).join("")}</div>`;
+  document.querySelectorAll("canvas[data-c]").forEach(c => drawQR(c.dataset.c, c));
+  $("#print").onclick = () => window.print();
+}
+
+function setupView(){
+  if ($("#addBay") && document.activeElement?.closest("form")) return;
+  $("#view").innerHTML = `<h2>Bays</h2>
+    <form id="addBay" class="row card"><input id="bc" class="grow" placeholder="Bay code, e.g. M-05" required pattern="[A-Za-z0-9\\-]+" title="Letters, numbers and hyphens" aria-label="Bay code">
+      <select id="bs" aria-label="Size">${SIZES.map(s=>`<option>${s}</option>`).join("")}</select>
+      <input id="br" class="grow" placeholder="Row, e.g. Rack A" required aria-label="Row"><button class="primary">Add bay</button></form>
+    <div class="card">${bays.map(b=>`<div class="row" style="padding:4px 0"><span class="grow"><strong>${esc(b.code)}</strong> · ${b.size} · ${esc(b.row)}</span><button class="danger" data-bay="${esc(b.code)}">Delete</button></div>`).join("") || "No bays yet."}</div>
+    <h3>People</h3>
+    <form id="addP" class="row card"><input id="pn" class="grow" placeholder="Name" required aria-label="Name"><input id="pp" inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="4-digit PIN" required autocomplete="off" aria-label="4-digit PIN"><button class="primary">Add person</button></form>
+    <div class="card">${people.map(p=>`<form class="row" style="padding:4px 0" data-pin="${esc(p.id)}"><span class="grow">${esc(p.name)} </span><input id="np-${esc(p.id)}" inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="New PIN" required autocomplete="off" style="width:110px" aria-label="New PIN for ${esc(p.name)}"><button>Save PIN</button><button type="button" class="danger" data-p="${esc(p.id)}">Delete</button></form>`).join("") || "No people yet."}</div>
+    <h3>Appearance</h3>
+    <form class="card form" id="look" onsubmit="return false">
+      <label>Company logo<input type="file" id="logoFile" accept="image/*"></label>
+      ${look.logo ? `<button type="button" id="noLogo">Remove logo</button>` : ""}
+      ${COLOURS.map(([k,label,token])=>`<label class="check"><input type="color" data-colour="${k}" value="${hex(look[k]) || getComputedStyle(document.documentElement).getPropertyValue(token).trim().replace(/^#(.)(.)(.)$/,"#$1$1$2$2$3$3")}"><span>${label}</span></label>`).join("")}
+      ${[...new Set(bays.map(b=>b.row))].map(row=>`<label class="check"><input type="color" data-rack="${esc(row)}" value="${hex(look.racks?.[row]) || "#ffffff"}"><span>${esc(row)} background</span></label>`).join("")}
+      <button type="button" id="defaults">Use the default colours</button>
+    </form>`;
+  document.querySelectorAll("[data-colour]").forEach(i => i.onchange = () => { i.blur(); saveLook({[i.dataset.colour]:i.value}); });
+  document.querySelectorAll("[data-rack]").forEach(i => i.onchange = () => { i.blur(); saveLook({racks:{...look.racks, [i.dataset.rack]:i.value}}); });
+  $("#defaults").onclick = e => { e.target.blur(); run(sb.from("settings").update({data:look.logo ? {logo:look.logo} : {}}).eq("id",1)).then(refresh); };
+  $("#noLogo") && ($("#noLogo").onclick = e => { e.target.blur(); saveLook({logo:""}); });
+  $("#logoFile").onchange = async e => {
+    const file = e.target.files[0]; if (!file) return;
+    try {
+      const img = await createImageBitmap(file), k = Math.min(1, 400/img.width, 120/img.height);
+      const c = document.createElement("canvas"); c.width = Math.max(1,Math.round(img.width*k)); c.height = Math.max(1,Math.round(img.height*k));
+      c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+      e.target.blur(); await saveLook({logo:c.toDataURL("image/png")});
+    } catch { say("That file couldn't be read. Try a PNG or JPEG."); }
+  };
+  // redraw even though a button may still have focus
+  const changed = async query => { const res = await run(query); if (res) { document.activeElement?.blur(); await refresh(); } return res; };
+  const person = async (id, name, pin, form, ok) => {
+    const res = await run(sb.rpc("save_person", {p_id:id, p_name:name, p_pin:pin}));
+    if (!res) return;
+    if (res.error) return say(res.error);
+    form.reset(); document.activeElement?.blur(); say(ok); await refresh();
+  };
+  document.querySelectorAll("[data-pin]").forEach(form => form.onsubmit = e => {
+    e.preventDefault(); person(form.dataset.pin, null, form.querySelector("input").value, form, "PIN saved.");
+  });
+  $("#addBay").onsubmit = async e => {
+    e.preventDefault();
+    const form = e.target, code = $("#bc").value.trim().toUpperCase(), size = $("#bs").value, rack = $("#br").value.trim();
+    if (bays.some(b=>b.code===code)) return say("That bay code already exists.");
+    if (await changed(sb.from("bays").insert({code,size,rack}))) form.reset();
+  };
+  $("#addP").onsubmit = e => {
+    e.preventDefault(); const name = $("#pn").value.trim();
+    person(null, name, $("#pp").value, e.target, `${name} added.`);
+  };
+  document.querySelectorAll("[data-bay],[data-p]").forEach(btn => btn.onclick = async () => {
+    if (btn.dataset.bay && active(btn.dataset.bay).length) return say("Empty this bay before deleting it.");
+    if (btn.textContent === "Delete") { btn.textContent = "Tap again to delete"; return; }
+    await changed(btn.dataset.bay ? sb.from("bays").delete().eq("code",btn.dataset.bay) : sb.from("people").delete().eq("id",btn.dataset.p));
+  });
+}
+
+window.addEventListener("hashchange", () => { clearTimeout(back); if (!route().startsWith("bay-")) scanned = false; delete $("#view").dataset.bay; $("#view").innerHTML = ""; render(); });
+
+function signInView(message){
+  clearInterval(timerId); stopCam(); loaded = false; refresh.last = ""; role = "";
+  $("nav").hidden = $("#signout").hidden = true;
+  $("#view").innerHTML = `<form id="login" class="card form"><h2>Sign in</h2>
+    <label>Email<input id="email" type="email" required autocomplete="username"></label>
+    <label>Password<input id="password" type="password" required autocomplete="current-password"></label>
+    <button class="primary">Sign in</button><p role="status">${esc(message || "")}</p></form>`;
+  $("#login").onsubmit = async e => {
+    e.preventDefault();
+    const {error} = await sb.auth.signInWithPassword({email:$("#email").value, password:$("#password").value});
+    if (error) return signInView("Sign-in failed. Check the email, password and Wi-Fi.");
+    start();
+  };
+}
+
+async function start(){
+  const {data:{session}} = await sb.auth.getSession();
+  if (!session) return signInView();
+  const {data, error} = await sb.rpc("my_role");
+  if (error) { $("#view").innerHTML = `<p class="card">Can't reach the stock data. Check the Wi-Fi.</p>`; setTimeout(start, 5000); return; }
+  if (!data) { await sb.auth.signOut(); return signInView("This sign-in hasn't been given access."); }
+  role = data;
+  $("nav").hidden = $("#signout").hidden = false;
+  document.querySelectorAll("[data-admin]").forEach(a => a.hidden = !admin());
+  $("#view").innerHTML = `<p class="muted">Loading the stores…</p>`;
+  await refresh();
+  clearInterval(timerId); timerId = setInterval(refresh, 15000);
+}
+
+$("#signout").onclick = async e => {
+  if (e.target.textContent === "Sign out") { e.target.textContent = "Tap again to sign out"; return; }
+  e.target.textContent = "Sign out"; await sb.auth.signOut(); window.history.replaceState(null, "", location.pathname); signInView();
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden && loaded) refresh(); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+
+const config = window.STORETRACKER_CONFIG || {};
+if (!config.url || !config.key) $("#view").innerHTML = `<p class="card">Not connected to a database yet. Add the project URL and publishable key to config.js.</p>`;
+else { sb = window.supabase.createClient(config.url, config.key); start(); }
