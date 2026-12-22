@@ -47,3 +47,14 @@ label.check input{width:22px;height:22px;flex:none}
 .signout{margin-top:32px;background:none;border:0;color:var(--mute);text-decoration:underline;padding:8px 0}
 @media print{h1,nav,.noprint,#msg,.signout,.brand{display:none!important}body{background:#fff}.lab{break-inside:avoid;border-color:#999}.lab h2{color:#000}.lab canvas{width:55mm;height:55mm}}
 button:disabled{opacity:.35;cursor:default}
+/* floor plan */
+.planwrap{overflow-x:auto;--cell:20px;background:var(--card);border:1px solid var(--line);border-radius:8px}
+.plan{position:relative;width:calc(var(--cell) * 30);height:calc(var(--cell) * var(--rows))}
+.bay.tile{position:absolute;left:calc(var(--x) * var(--cell));top:calc(var(--y) * var(--cell));width:calc(var(--w) * var(--cell));height:calc(var(--h) * var(--cell));max-width:none;min-height:0;overflow:hidden;border:4px solid var(--card);padding:2px 4px;gap:0;font-size:12px;line-height:1.25}
+.bay.tile>*{flex:none}
+.bay.tile .code{font-size:16px}
+.bay.tile small{margin-top:auto;opacity:.85;font-size:11px}
+.arranging{background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);background-size:var(--cell) var(--cell)}
+.arranging .tile{cursor:move;touch-action:none;user-select:none;-webkit-user-select:none}
+.tile.clash{outline:3px dashed var(--fg);outline-offset:-3px}
+.grip{position:absolute;right:0;bottom:0;width:24px;height:24px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,#fff 50%)}

@@ -133,10 +133,91 @@ async function startCam(){
 // after a scanned booking, return to the camera for the next person
 function done(){ if (scanned) back = setTimeout(() => location.hash = "scan", 2500); }
 
+const COLS = 30;
+const PLAN_SIZE = {XS:[3,3], S:[4,3], M:[5,4], L:[6,4], XL:[8,5]};
+let draft = null; // positions being arranged, not yet saved
+
+// saved positions, with any new bays lined up underneath
+function placed(saved){
+  const plan = {};
+  for (const b of bays) if (saved?.[b.code]) plan[b.code] = {...saved[b.code]};
+  let x = 0, y = Math.max(0, ...Object.values(plan).map(r => r.y + r.h)), tall = 0, rack = null;
+  for (const b of bays) {
+    if (plan[b.code]) continue;
+    const [w,h] = PLAN_SIZE[b.size];
+    if (x + w > COLS || (rack !== null && rack !== b.row)) { x = 0; y += tall + 1; tall = 0; }
+    plan[b.code] = {x, y, w, h}; x += w; tall = Math.max(tall, h); rack = b.row;
+  }
+  return plan;
+}
+const overlaps = (a,b) => a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h;
+
+function planHtml(plan, q){
+  const bottom = Math.max(1, ...Object.values(plan).map(r => r.y + r.h)) + (draft ? 6 : 0);
+  return `<div class="planwrap"><div class="plan${draft?" arranging":""}" style="--rows:${bottom}">` + bays.map(b => {
+    const r = plan[b.code], list = active(b.code), dim = !draft && q && !list.some(i=>matches(i,q));
+    const rc = hex(look.racks?.[b.row]);
+    const lines = !list.length ? "<span>Free</span>" : list.map(i=>`<span>Job ${esc(i.job)} · PO ${esc(i.po)}</span>`).join("");
+    const tag = draft ? "div" : "a";
+    return `<${tag} class="bay tile ${list.length?"taken":"free"}${dim?" dim":""}" data-code="${esc(b.code)}"${draft?"":` href="#${slug(esc(b.code))}"`} title="${esc(b.code)} · ${esc(b.row)}" style="--x:${r.x};--y:${r.y};--w:${r.w};--h:${r.h}${rc?`;border-color:${rc}`:""}"><span class="code">${esc(b.code)}${list.length>1?` (${list.length})`:""}</span>${lines}<small>${esc(b.row)}</small>${draft?'<i class="grip" aria-hidden="true"></i>':""}</${tag}>`;
+  }).join("") + `</div></div>`;
+}
+
+// one grid square fills the width on a computer, and never shrinks below a thumb-friendly size
+function sizePlan(){
+  const wrap = $(".planwrap");
+  if (wrap) wrap.style.setProperty("--cell", Math.max(20, wrap.clientWidth / COLS) + "px");
+}
+window.addEventListener("resize", sizePlan);
+
+function markOverlaps(){
+  document.querySelectorAll(".tile").forEach(t => t.classList.toggle("clash", Object.entries(draft).some(([code,r]) => code !== t.dataset.code && draft[t.dataset.code] && overlaps(draft[t.dataset.code], r))));
+}
+
+function arrangeHandlers(){
+  document.querySelectorAll(".tile").forEach(tile => tile.onpointerdown = e => {
+    e.preventDefault();
+    const r = draft[tile.dataset.code], start = {...r}, resize = e.target.classList.contains("grip");
+    const cell = parseFloat($(".planwrap").style.getPropertyValue("--cell"));
+    const clamp = (v,lo,hi) => Math.min(hi, Math.max(lo, v));
+    tile.setPointerCapture(e.pointerId);
+    tile.onpointermove = m => {
+      const dx = Math.round((m.clientX - e.clientX) / cell), dy = Math.round((m.clientY - e.clientY) / cell);
+      if (resize) { r.w = clamp(start.w + dx, 2, COLS - r.x); r.h = clamp(start.h + dy, 2, 20); }
+      else { r.x = clamp(start.x + dx, 0, COLS - r.w); r.y = clamp(start.y + dy, 0, 150); }
+      for (const k of ["x","y","w","h"]) tile.style.setProperty("--"+k, r[k]);
+      const plan = $(".plan");
+      plan.style.setProperty("--rows", Math.max(Number(plan.style.getPropertyValue("--rows")), r.y + r.h + 6));
+      markOverlaps();
+    };
+    tile.onpointerup = tile.onpointercancel = () => { tile.onpointermove = null; };
+  });
+}
+
+function startArranging(plan){
+  draft = placed(plan); query = "";
+  $("#view").innerHTML = `<div class="row"><button class="primary" id="planSave">Save layout</button><button id="planCancel">Cancel</button><button class="danger" id="planRows">Go back to rows</button></div>
+    <p class="muted">Drag a box to move it. Drag its bottom-right corner to resize it. A dashed outline means two boxes overlap.</p><div id="results"></div>`;
+  $("#results").innerHTML = planHtml(draft, "");
+  sizePlan(); arrangeHandlers(); markOverlaps();
+  const leave = () => { draft = null; $("#view").innerHTML = ""; render(); };
+  $("#planCancel").onclick = leave;
+  $("#planSave").onclick = async () => {
+    if (await run(sb.from("settings").update({data:{...look, plan:draft}}).eq("id",1))) { look.plan = draft; leave(); say("Layout saved."); await refresh(); }
+  };
+  $("#planRows").onclick = async e => {
+    if (e.target.textContent !== "Tap again to discard the layout") { e.target.textContent = "Tap again to discard the layout"; return; }
+    const {plan:_, ...rest} = look;
+    if (await run(sb.from("settings").update({data:rest}).eq("id",1))) { look = rest; leave(); await refresh(); }
+  };
+}
+
 function mapView(){
+  if (draft) return; // a background refresh mustn't undo the arranging
+
   if (!$("#q")) {
     $("#view").innerHTML = `<input id="q" class="search" type="search" placeholder="Search job number, PO number or user" aria-label="Search job number, PO number or user" value="${esc(query)}">
-      <label class="check" style="margin-top:8px"><input type="checkbox" id="old"> Include removed equipment</label><div id="results"></div>`;
+      <div class="row" style="margin-top:8px;justify-content:space-between"><label class="check"><input type="checkbox" id="old"> Include removed equipment</label>${admin() ? `<button id="arrange">Arrange map</button>` : ""}</div><div id="results"></div>`;
     $("#q").oninput = e => { query = e.target.value; drawMap(); };
     $("#old").onchange = async e => {
       if (!e.target.checked) { history = null; return drawMap(); }
@@ -145,6 +226,7 @@ function mapView(){
       history = data.map(toItem); drawMap();
     };
     history = null;
+    $("#arrange") && ($("#arrange").onclick = () => startArranging(look.plan));
   }
   drawMap();
 }
@@ -159,7 +241,9 @@ function drawMap(){
   }
   h += `<div class="stats"><span><i class="dot" style="background:var(--free)"></i>${bays.length-taken} free</span><span><i class="dot" style="background:var(--taken)"></i>${taken} taken</span></div>`;
   if (!bays.length) h += `<p class="card">No bays yet.${admin()?` Add them under <a href="#setup">Setup</a>.`:""}</p>`;
-  for (const row of [...new Set(bays.map(b=>b.row))]) {
+  const usePlan = look.plan && bays.length;
+  if (usePlan) h += planHtml(placed(look.plan), q);
+  else for (const row of [...new Set(bays.map(b=>b.row))]) {
     const rc = hex(look.racks?.[row]);
     h += `<h3>${esc(row)}</h3><div class="rack"${rc ? ` style="background:${rc};border-color:${rc}"` : ""}>` + bays.filter(b=>b.row===row).map(b => {
       const list = active(b.code), dim = q && !list.some(i=>matches(i,q));
@@ -167,6 +251,7 @@ function drawMap(){
     }).join("") + `</div>`;
   }
   $("#results").innerHTML = h;
+  sizePlan();
 }
 
 function bayView(code){
@@ -265,7 +350,7 @@ function setupView(){
     </form>`;
   document.querySelectorAll("[data-colour]").forEach(i => i.onchange = () => { i.blur(); saveLook({[i.dataset.colour]:i.value}); });
   document.querySelectorAll("[data-rack]").forEach(i => i.onchange = () => { i.blur(); saveLook({racks:{...look.racks, [i.dataset.rack]:i.value}}); });
-  $("#defaults").onclick = e => { e.target.blur(); run(sb.from("settings").update({data:{...(look.logo && {logo:look.logo}), ...(look.rackOrder && {rackOrder:look.rackOrder})}}).eq("id",1)).then(refresh); };
+  $("#defaults").onclick = e => { e.target.blur(); run(sb.from("settings").update({data:{...(look.logo && {logo:look.logo}), ...(look.rackOrder && {rackOrder:look.rackOrder}), ...(look.plan && {plan:look.plan})}}).eq("id",1)).then(refresh); };
   $("#noLogo") && ($("#noLogo").onclick = e => { e.target.blur(); saveLook({logo:""}); });
   $("#logoFile").onchange = async e => {
     const file = e.target.files[0]; if (!file) return;
@@ -331,10 +416,10 @@ function setupView(){
   });
 }
 
-window.addEventListener("hashchange", () => { editing = ""; clearTimeout(back); if (!route().startsWith("bay-")) scanned = false; delete $("#view").dataset.bay; $("#view").innerHTML = ""; render(); });
+window.addEventListener("hashchange", () => { editing = ""; draft = null; clearTimeout(back); if (!route().startsWith("bay-")) scanned = false; delete $("#view").dataset.bay; $("#view").innerHTML = ""; render(); });
 
 function signInView(message){
-  clearInterval(timerId); stopCam(); loaded = false; refresh.last = ""; role = "";
+  draft = null; clearInterval(timerId); stopCam(); loaded = false; refresh.last = ""; role = "";
   $("nav").hidden = $("#signout").hidden = true;
   $("#view").innerHTML = `<form id="login" class="card form"><h2>Sign in</h2>
     <label>Email<input id="email" type="email" required autocomplete="username"></label>
