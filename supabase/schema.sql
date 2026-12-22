@@ -144,3 +144,8 @@ grant execute on function public.my_role(), public.identify_pin(text), public.bo
 -- Admins can rename people.
 create policy people_edit on public.people for update to authenticated using (public.my_role() = 'admin') with check (public.my_role() = 'admin');
 grant update (name) on public.people to authenticated;
+
+-- Allows bays named after engineers. Run once in the Supabase SQL Editor.
+alter table public.bays add column if not exists label text check (length(trim(label)) between 1 and 40);
+alter table public.bays drop constraint if exists bays_size_check;
+alter table public.bays add constraint bays_size_check check (size in ('XS','S','M','L','XL','ENG'));

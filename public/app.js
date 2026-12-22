@@ -10,14 +10,23 @@ let stream = null, camUsed = false, scanned = false, back = 0;
 
 function say(t){ const m=$("#msg"); m.textContent=t; m.hidden=false; clearTimeout(say.t); say.t=setTimeout(()=>m.hidden=true,4000); }
 const admin = () => role === "admin";
+// engineer bays carry a name; their code only appears inside the QR link
+const nameOf = code => bays.find(b => b.code === code)?.label || code;
+const sizeText = b => b.size === "ENG" ? "Engineer" : b.size;
+function engineerCode(name){
+  const base = ("ENG-" + name.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase().replace(/[^A-Z0-9]+/g,"-")).slice(0,17).replace(/-+$/,"");
+  let code = base, n = 2;
+  while (bays.some(b => b.code === code)) code = `${base}-${n++}`;
+  return code;
+}
 const toItem = r => ({id:r.id, bay:r.bay || r.bay_label, job:r.job, po:r.po, by:r.added_by, at:Date.parse(r.added_at), active:!r.removed_at, removedBy:r.removed_by, removedAt:r.removed_at && Date.parse(r.removed_at)});
 const active = code => items.filter(i => i.bay === code).sort((a,b)=>a.at-b.at);
 const when = t => t ? new Date(t).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}) : "";
 const slug = code => "bay-" + code;
 // racks follow the order saved in Setup; new ones go to the end, alphabetically
 const rackPos = r => { const i = (look.rackOrder || []).indexOf(r); return i < 0 ? 1e6 : i; };
-const sortBays = () => bays.sort((a,b)=>rackPos(a.row)-rackPos(b.row) || a.row.localeCompare(b.row) || SIZES.indexOf(a.size)-SIZES.indexOf(b.size) || a.code.localeCompare(b.code,undefined,{numeric:true}));
-const matches = (i,q) => [i.job,i.po,i.by,i.removedBy].some(v => String(v||"").toLowerCase().includes(q));
+const sortBays = () => bays.sort((a,b)=>rackPos(a.row)-rackPos(b.row) || a.row.localeCompare(b.row) || SIZES.indexOf(a.size)-SIZES.indexOf(b.size) || (a.label || a.code).localeCompare(b.label || b.code,undefined,{numeric:true}));
+const matches = (i,q) => [i.job,i.po,i.by,i.removedBy,bays.find(b => b.code === i.bay)?.label].some(v => String(v||"").toLowerCase().includes(q));
 const route = () => location.hash.slice(1) || (admin() ? "map" : "scan");
 
 const hex = v => /^#[0-9a-f]{6}$/i.test(v || "") ? v : "";
@@ -59,7 +68,7 @@ async function saveLook(change){
 
 async function refresh(){
   const [b, i, l, p] = await Promise.all([
-    sb.from("bays").select("code,size,rack"),
+    sb.from("bays").select("*"),
     sb.from("items").select("*").is("removed_at", null).limit(1000),
     sb.from("settings").select("data").eq("id",1).single(),
     admin() ? sb.from("people").select("id,name") : {data:[]}
@@ -69,7 +78,7 @@ async function refresh(){
   if (next === refresh.last) return;
   refresh.last = next;
   look = l.data.data || {};
-  bays = b.data.map(x => ({code:x.code, size:x.size, row:x.rack})); sortBays();
+  bays = b.data.map(x => ({code:x.code, size:x.size, row:x.rack, label:x.label || ""})); sortBays();
   items = i.data.map(toItem);
   people = p.data.sort((a,b)=>a.name.localeCompare(b.name));
   loaded = true; applyLook(); render();
@@ -134,7 +143,7 @@ async function startCam(){
 function done(){ if (scanned) back = setTimeout(() => location.hash = "scan", 2500); }
 
 const COLS = 30;
-const PLAN_SIZE = {XS:[3,3], S:[4,3], M:[5,4], L:[6,4], XL:[8,5]};
+const PLAN_SIZE = {ENG:[5,3], XS:[3,3], S:[4,3], M:[5,4], L:[6,4], XL:[8,5]};
 let draft = null; // positions being arranged, not yet saved
 
 // saved positions, with any new bays lined up underneath
@@ -159,7 +168,7 @@ function planHtml(plan, q){
     const rc = hex(look.racks?.[b.row]);
     const lines = !list.length ? "<span>Free</span>" : list.map(i=>`<span>Job ${esc(i.job)} · PO ${esc(i.po)}</span>`).join("");
     const tag = draft ? "div" : "a";
-    return `<${tag} class="bay tile ${list.length?"taken":"free"}${dim?" dim":""}" data-code="${esc(b.code)}"${draft?"":` href="#${slug(esc(b.code))}"`} title="${esc(b.code)} · ${esc(b.row)}" style="--x:${r.x};--y:${r.y};--w:${r.w};--h:${r.h}${rc?`;border-color:${rc}`:""}"><span class="code">${esc(b.code)}${list.length>1?` (${list.length})`:""}</span>${lines}<small>${esc(b.row)}</small>${draft?'<i class="grip" aria-hidden="true"></i>':""}</${tag}>`;
+    return `<${tag} class="bay tile ${list.length?"taken":"free"}${dim?" dim":""}" data-code="${esc(b.code)}"${draft?"":` href="#${slug(esc(b.code))}"`} title="${esc(nameOf(b.code))} · ${esc(b.row)}" style="--x:${r.x};--y:${r.y};--w:${r.w};--h:${r.h}${rc?`;border-color:${rc}`:""}"><span class="code">${esc(nameOf(b.code))}${list.length>1?` (${list.length})`:""}</span>${lines}<small>${esc(b.row)}</small>${draft?'<i class="grip" aria-hidden="true"></i>':""}</${tag}>`;
   }).join("") + `</div></div>`;
 }
 
@@ -237,7 +246,7 @@ function drawMap(){
   let h = "";
   if (q) {
     const hits = items.concat(history || []).filter(i => matches(i,q));
-    h += `<h3>${hits.length} result${hits.length===1?"":"s"}</h3>` + hits.slice(0,100).map(i => `<div class="card row"><div class="grow"><strong>Bay ${esc(i.bay)}</strong> · Job ${esc(i.job)} · PO ${esc(i.po)}<br><span class="muted">In: ${esc(i.by)}, ${when(i.at)}${i.active?"":` · Out: ${esc(i.removedBy)}, ${when(i.removedAt)}`}</span></div>${i.active?`<a href="#${slug(esc(i.bay))}">Open bay</a>`:`<span class="muted">Removed</span>`}</div>`).join("");
+    h += `<h3>${hits.length} result${hits.length===1?"":"s"}</h3>` + hits.slice(0,100).map(i => `<div class="card row"><div class="grow"><strong>Bay ${esc(nameOf(i.bay))}</strong> · Job ${esc(i.job)} · PO ${esc(i.po)}<br><span class="muted">In: ${esc(i.by)}, ${when(i.at)}${i.active?"":` · Out: ${esc(i.removedBy)}, ${when(i.removedAt)}`}</span></div>${i.active?`<a href="#${slug(esc(i.bay))}">Open bay</a>`:`<span class="muted">Removed</span>`}</div>`).join("");
   }
   h += `<div class="stats"><span><i class="dot" style="background:var(--free)"></i>${bays.length-taken} free</span><span><i class="dot" style="background:var(--taken)"></i>${taken} taken</span></div>`;
   if (!bays.length) h += `<p class="card">No bays yet.${admin()?` Add them under <a href="#setup">Setup</a>.`:""}</p>`;
@@ -247,7 +256,7 @@ function drawMap(){
     const rc = hex(look.racks?.[row]);
     h += `<h3>${esc(row)}</h3><div class="rack"${rc ? ` style="background:${rc};border-color:${rc}"` : ""}>` + bays.filter(b=>b.row===row).map(b => {
       const list = active(b.code), dim = q && !list.some(i=>matches(i,q));
-      return `<a class="bay ${b.size} ${list.length?"taken":"free"}${dim?" dim":""}" href="#${slug(esc(b.code))}"><span class="code">${esc(b.code)}</span>${list.length ? list.slice(0,3).map(i=>`<span>Job ${esc(i.job)} · PO ${esc(i.po)}</span>`).join("") + (list.length>3?`<span>+${list.length-3} more</span>`:"") : "<span>Free</span>"}</a>`;
+      return `<a class="bay ${b.size} ${list.length?"taken":"free"}${dim?" dim":""}" href="#${slug(esc(b.code))}"><span class="code">${esc(nameOf(b.code))}</span>${list.length ? list.slice(0,3).map(i=>`<span>Job ${esc(i.job)} · PO ${esc(i.po)}</span>`).join("") + (list.length>3?`<span>+${list.length-3} more</span>`:"") : "<span>Free</span>"}</a>`;
     }).join("") + `</div>`;
   }
   $("#results").innerHTML = h;
@@ -262,14 +271,14 @@ function bayView(code){
   const list = active(code);
   $("#view").dataset.bay = code;
   $("#view").innerHTML = `<div class="form">
-    <div class="row"><h2>Bay ${esc(code)} (${b.size})</h2><span class="pill ${list.length?"taken":"free"}">${list.length?"Taken":"Free"}</span></div>
+    <div class="row"><h2>Bay ${esc(nameOf(code))} (${sizeText(b)})</h2><span class="pill ${list.length?"taken":"free"}">${list.length?"Taken":"Free"}</span></div>
     ${scanned ? `<a href="#scan">Scan a different bay</a>` : ""}
     <label>Your 4-digit PIN<input id="pin" type="password" inputmode="numeric" maxlength="4" autocomplete="off"></label>
     <p id="hello" role="status" style="margin:0;font-weight:600"></p>
     <form id="in" class="card form"><h2>Put equipment in</h2>
       <label>Job number<input id="job" required autocomplete="off"></label>
       <label>PO number<input id="po" required autocomplete="off"></label>
-      <button class="primary">Book into bay ${esc(code)}</button></form>
+      <button class="primary">Book into bay ${esc(nameOf(code))}</button></form>
     <div class="card form"><h2>Take equipment out</h2>
       ${list.length ? list.map(i=>`<label class="check"><input type="checkbox" name="po" value="${esc(i.id)}"><span><strong>PO ${esc(i.po)}</strong> · Job ${esc(i.job)}<br><span class="muted">${esc(i.by)}, ${when(i.at)}</span></span></label>`).join("") + `<button type="button" class="primary" id="take">Take selected POs</button><button type="button" class="danger" id="all">Remove all equipment</button>` : `<p class="muted">This bay is empty.</p>`}
     </div></div>`;
@@ -295,14 +304,14 @@ function bayView(code){
     button.disabled = false;
     if (!res) return;
     if ($("#job")) $("#job").value = $("#po").value = $("#pin").value = $("#hello").textContent = "";
-    say(`PO ${po} booked into bay ${code} by ${res.name}.`); await refresh(); done();
+    say(`PO ${po} booked into bay ${nameOf(code)} by ${res.name}.`); await refresh(); done();
   };
   const remove = async ids => {
     const pin = readPin(); if (!pin) return;
     const res = await pinCall("take_out", {p_pin:pin, p_ids:ids});
     if (!res) return;
     if ($("#pin")) $("#pin").value = $("#hello").textContent = "";
-    say(`${res.removed} PO${res.removed===1?"":"s"} removed from bay ${code} by ${res.name}.`); await refresh(); done();
+    say(`${res.removed} PO${res.removed===1?"":"s"} removed from bay ${nameOf(code)} by ${res.name}.`); await refresh(); done();
   };
   if (list.length) {
     $("#take").onclick = () => { const ids = [...document.querySelectorAll("[name=po]:checked")].map(x=>x.value); ids.length ? remove(ids) : say("Tick the POs you're taking."); };
@@ -322,7 +331,7 @@ function drawQR(code, canvas){
 function labelsView(){
   $("#view").innerHTML = `<p class="noprint">Print one label per bay. Scan it from the Scan screen, or with a phone camera, to open that bay.</p>
     <p class="noprint"><button class="primary" id="print">Print labels</button></p>
-    <div class="labels">${bays.map(b=>`<div class="lab"><canvas data-c="${esc(b.code)}"></canvas><h2>${esc(b.code)} (${b.size})</h2></div>`).join("")}</div>`;
+    <div class="labels">${bays.map(b=>`<div class="lab"><canvas data-c="${esc(b.code)}"></canvas><h2>${esc(nameOf(b.code))} (${sizeText(b)})</h2></div>`).join("")}</div>`;
   document.querySelectorAll("canvas[data-c]").forEach(c => drawQR(c.dataset.c, c));
   $("#print").onclick = () => window.print();
 }
@@ -334,7 +343,8 @@ function setupView(){
     <form id="addBay" class="row card"><input id="bc" class="grow" placeholder="Bay code, e.g. M-05" required pattern="[A-Za-z0-9\\-]+" title="Letters, numbers and hyphens" aria-label="Bay code">
       <select id="bs" aria-label="Size">${SIZES.map(s=>`<option>${s}</option>`).join("")}</select>
       <input id="br" class="grow" placeholder="Row, e.g. Rack A" required aria-label="Row"><button class="primary">Add bay</button></form>
-    <div class="card">${bays.map(b=> editing === "bay:"+b.code ? `<form class="row" style="padding:4px 0" data-bayform="${esc(b.code)}"><strong class="grow">${esc(b.code)}</strong><select aria-label="Size">${SIZES.map(z=>`<option${z===b.size?" selected":""}>${z}</option>`).join("")}</select><input value="${esc(b.row)}" required maxlength="40" aria-label="Rack"><button class="primary">Save</button><button type="button" data-cancel>Cancel</button></form>` : `<div class="row" style="padding:4px 0"><span class="grow"><strong>${esc(b.code)}</strong> · ${b.size} · ${esc(b.row)}</span><button data-edit="bay:${esc(b.code)}">Edit</button><button class="danger" data-bay="${esc(b.code)}">Delete</button></div>`).join("") || "No bays yet."}</div>
+    <div class="card">${bays.map(b=> editing === "bay:"+b.code ? `<form class="row" style="padding:4px 0" data-bayform="${esc(b.code)}">${b.size === "ENG" ? `<input class="grow" data-label value="${esc(nameOf(b.code))}" required maxlength="40" aria-label="Engineer name">` : `<strong class="grow">${esc(b.code)}</strong><select aria-label="Size">${SIZES.map(z=>`<option${z===b.size?" selected":""}>${z}</option>`).join("")}</select>`}<input data-rackname value="${esc(b.row)}" required maxlength="40" aria-label="Rack"><button class="primary">Save</button><button type="button" data-cancel>Cancel</button></form>` : `<div class="row" style="padding:4px 0"><span class="grow"><strong>${esc(nameOf(b.code))}</strong> · ${sizeText(b)} · ${esc(b.row)}</span><button data-edit="bay:${esc(b.code)}">Edit</button><button class="danger" data-bay="${esc(b.code)}">Delete</button></div>`).join("") || "No bays yet."}</div>
+    <form id="addEng" class="row card"><input id="en" class="grow" placeholder="Engineer's name" required maxlength="40" aria-label="Engineer's name"><input id="er" class="grow" value="Engineers" required maxlength="40" aria-label="Rack or area"><button class="primary">Add engineer bay</button></form>
     <h3>Rack order</h3>
     <div class="card">${[...new Set(bays.map(b=>b.row))].map((row,i,all)=>`<div class="row" style="padding:4px 0"><span class="grow">${esc(row)}</span><button data-move="${i}" data-by="-1" aria-label="Move ${esc(row)} up"${i?"":" disabled"}>▲</button><button data-move="${i}" data-by="1" aria-label="Move ${esc(row)} down"${i<all.length-1?"":" disabled"}>▼</button></div>`).join("") || "No racks yet."}</div>
     <h3>People</h3>
@@ -379,9 +389,11 @@ function setupView(){
   document.querySelectorAll("[data-cancel]").forEach(btn => btn.onclick = () => show(""));
   document.querySelectorAll("[data-bayform]").forEach(form => form.onsubmit = async e => {
     e.preventDefault();
-    const size = form.querySelector("select").value, rack = form.querySelector("input").value.trim();
-    if (!rack) return say("Enter a rack name.");
-    if (await run(sb.from("bays").update({size, rack}).eq("code", form.dataset.bayform))) { await refresh(); show(""); say("Bay saved."); }
+    const code = form.dataset.bayform, rack = form.querySelector("[data-rackname]").value.trim(), label = form.querySelector("[data-label]")?.value.trim();
+    if (!rack || label === "") return say("Fill in both boxes.");
+    if (label && bays.some(b => b.code !== code && b.label.toLowerCase() === label.toLowerCase())) return say("There's already a bay for that name.");
+    const change = label === undefined ? {size:form.querySelector("select").value, rack} : {label, rack};
+    if (await run(sb.from("bays").update(change).eq("code", code))) { await refresh(); show(""); say("Bay saved."); }
   });
   document.querySelectorAll("[data-personform]").forEach(form => form.onsubmit = async e => {
     e.preventDefault();
@@ -404,6 +416,15 @@ function setupView(){
     const form = e.target, code = $("#bc").value.trim().toUpperCase(), size = $("#bs").value, rack = $("#br").value.trim();
     if (bays.some(b=>b.code===code)) return say("That bay code already exists.");
     if (await changed(sb.from("bays").insert({code,size,rack}))) form.reset();
+  };
+  $("#addEng").onsubmit = async e => {
+    e.preventDefault();
+    const form = e.target, label = $("#en").value.trim(), rack = $("#er").value.trim();
+    if (!label || !rack) return say("Fill in both boxes.");
+    if (bays.some(b => b.label.toLowerCase() === label.toLowerCase())) return say("There's already a bay for that name.");
+    const {error} = await sb.from("bays").insert({code:engineerCode(label), size:"ENG", rack, label});
+    if (error) return say(["PGRST204","42703","23514"].includes(error.code) ? "Run the database update first, then try again." : "Not saved. Check the Wi-Fi and try again.");
+    form.reset(); document.activeElement?.blur(); say(`Bay added for ${label}.`); await refresh();
   };
   $("#addP").onsubmit = e => {
     e.preventDefault(); const name = $("#pn").value.trim();
