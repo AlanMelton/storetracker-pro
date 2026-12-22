@@ -41,7 +41,7 @@ begin
   select coalesce(nullif(label,''), code) into bay_name from bays where code = new.bay;
   -- add "PO" in front unless it was already typed
   po_text := regexp_replace(new.po, '(?i)^\s*p\.?o\.?(?=[\s#:0-9-])[\s#:-]*', '');
-  if po_text !~* '^po' then po_text := 'PO' || po_text; end if;
+  if po_text !~* '^po' then po_text := 'PO ' || po_text; end if;
   msg := format('%s - Job %s allocated to %s by %s on %s',
     po_text,
     job_no, coalesce(bay_name, new.bay), new.added_by,
