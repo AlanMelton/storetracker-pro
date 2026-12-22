@@ -74,3 +74,19 @@ button:disabled{opacity:.35;cursor:default}
 .picks { display:grid; grid-template-columns:repeat(auto-fill,minmax(130px,1fr)); gap:6px 12px; max-height:240px; overflow:auto; margin:10px 0; }
 .entry { padding:8px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
 .entry:last-child { border-bottom:0; }
+
+/* stores map: racks that open and close */
+.views { margin-bottom:10px; }
+.views button[aria-pressed="true"] { background:var(--accent); color:var(--on-accent); border-color:var(--accent); }
+.group { margin-bottom:10px; }
+.grouphead { display:flex; align-items:center; gap:10px; flex-wrap:wrap; width:100%; text-align:left; padding:14px 16px; font-size:18px; color:var(--sub,var(--fg)); }
+.grouphead .grow { flex:1; }
+.grouphead .counts { font-size:14px; font-weight:500; color:var(--mute); }
+.grouphead .counts .dot { margin-left:8px; }
+.grouphead::after { content:"▼"; font-size:12px; transition:transform .3s ease; }
+.group.open .grouphead::after { transform:rotate(180deg); }
+.groupbody { display:grid; grid-template-rows:0fr; visibility:hidden; transition:grid-template-rows .3s ease, visibility .3s; }
+.groupbody > div { overflow:hidden; min-height:0; }
+.groupbody .rack { margin-top:6px; }
+.group.open .groupbody { grid-template-rows:1fr; visibility:visible; }
+@media (prefers-reduced-motion:reduce) { .groupbody, .grouphead::after { transition:none; } }

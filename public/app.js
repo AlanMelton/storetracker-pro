@@ -213,7 +213,7 @@ function startArranging(plan){
   const leave = () => { draft = null; $("#view").innerHTML = ""; render(); };
   $("#planCancel").onclick = leave;
   $("#planSave").onclick = async () => {
-    if (await run(sb.from("settings").update({data:{...look, plan:draft}}).eq("id",1))) { look.plan = draft; leave(); say("Layout saved."); await refresh(); }
+    if (await run(sb.from("settings").update({data:{...look, plan:draft}}).eq("id",1))) { look.plan = draft; choosePlan(true); leave(); say("Layout saved."); await refresh(); }
   };
   $("#planRows").onclick = async e => {
     if (e.target.textContent !== "Tap again to discard the layout") { e.target.textContent = "Tap again to discard the layout"; return; }
@@ -221,6 +221,11 @@ function startArranging(plan){
     if (await run(sb.from("settings").update({data:rest}).eq("id",1))) { look = rest; leave(); await refresh(); }
   };
 }
+
+// racks start closed; each device remembers whether it prefers racks or the floor plan
+const openRacks = new Set();
+let showPlan = (() => { try { return localStorage.getItem("mapView") === "plan"; } catch { return false; } })();
+function choosePlan(on){ showPlan = on; try { localStorage.setItem("mapView", on ? "plan" : "racks"); } catch {} }
 
 function mapView(){
   if (draft) return; // a background refresh mustn't undo the arranging
@@ -251,16 +256,26 @@ function drawMap(){
   }
   h += `<div class="stats"><span><i class="dot" style="background:var(--free)"></i>${bays.length-taken} free</span><span><i class="dot" style="background:var(--taken)"></i>${taken} taken</span></div>`;
   if (!bays.length) h += `<p class="card">No bays yet.${admin()?` Add them under <a href="#setup">Setup</a>.`:""}</p>`;
-  const usePlan = look.plan && bays.length;
-  if (usePlan) h += planHtml(placed(look.plan), q);
+  if (look.plan && bays.length) h += `<div class="row views"><button data-view="racks" aria-pressed="${!showPlan}">Racks</button><button data-view="plan" aria-pressed="${showPlan}">Floor plan</button></div>`;
+  if (showPlan && look.plan && bays.length) h += planHtml(placed(look.plan), q);
   else for (const row of [...new Set(bays.map(b=>b.row))]) {
     const rc = hex(look.racks?.[row]);
-    h += `<h3>${esc(row)}</h3><div class="rack"${rc ? ` style="background:${rc};border-color:${rc}"` : ""}>` + bays.filter(b=>b.row===row).map(b => {
+    const inRow = bays.filter(b=>b.row===row), used = inRow.filter(b => active(b.code).length).length;
+    // while searching, only the racks with a match are open
+    const open = q ? inRow.some(b => active(b.code).some(i=>matches(i,q))) : openRacks.has(row);
+    h += `<div class="group${open?" open":""}"><button class="grouphead" data-rack-name="${esc(row)}" aria-expanded="${open}"><span class="grow">${esc(row)}</span><span class="counts"><i class="dot" style="background:var(--free)"></i>${inRow.length-used} free <i class="dot" style="background:var(--taken)"></i>${used} taken</span></button>
+    <div class="groupbody"><div><div class="rack"${rc ? ` style="background:${rc};border-color:${rc}"` : ""}>` + inRow.map(b => {
       const list = active(b.code), dim = q && !list.some(i=>matches(i,q));
       return `<a class="bay ${b.size} ${list.length?"taken":"free"}${dim?" dim":""}" href="#${slug(esc(b.code))}"><span class="code">${esc(nameOf(b.code))}</span>${list.length ? list.slice(0,3).map(i=>`<span>Job ${esc(i.job)} · PO ${esc(i.po)}</span>`).join("") + (list.length>3?`<span>+${list.length-3} more</span>`:"") : "<span>Free</span>"}</a>`;
-    }).join("") + `</div>`;
+    }).join("") + `</div></div></div></div>`;
   }
   $("#results").innerHTML = h;
+  document.querySelectorAll(".grouphead").forEach(button => button.onclick = () => {
+    const open = button.parentElement.classList.toggle("open"), name = button.dataset.rackName;
+    button.setAttribute("aria-expanded", open);
+    openRacks[open ? "add" : "delete"](name);
+  });
+  document.querySelectorAll("[data-view]").forEach(button => button.onclick = () => { choosePlan(button.dataset.view === "plan"); drawMap(); });
   sizePlan();
 }
 
