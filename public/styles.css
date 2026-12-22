@@ -59,3 +59,4 @@ button:disabled{opacity:.35;cursor:default}
 .tile.clash{outline:3px dashed var(--fg);outline-offset:-3px}
 .grip{position:absolute;right:0;bottom:0;width:24px;height:24px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,#fff 50%)}
 .ENG{flex:1 1 150px;max-width:240px}
+.pin{-webkit-text-security:disc}

@@ -273,7 +273,7 @@ function bayView(code){
   $("#view").innerHTML = `<div class="form">
     <div class="row"><h2>Bay ${esc(nameOf(code))} (${sizeText(b)})</h2><span class="pill ${list.length?"taken":"free"}">${list.length?"Taken":"Free"}</span></div>
     ${scanned ? `<a href="#scan">Scan a different bay</a>` : ""}
-    <label>Your 4-digit PIN<input id="pin" type="password" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+    <label>Your 4-digit PIN<input id="pin" class="pin" type="text" inputmode="numeric" maxlength="4" autocomplete="off" data-lpignore="true" data-1p-ignore></label>
     <p id="hello" role="status" style="margin:0;font-weight:600"></p>
     <form id="in" class="card form"><h2>Put equipment in</h2>
       <label>Job number<input id="job" required autocomplete="off"></label>
