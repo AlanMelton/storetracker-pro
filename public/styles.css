@@ -60,3 +60,9 @@ button:disabled{opacity:.35;cursor:default}
 .grip{position:absolute;right:0;bottom:0;width:24px;height:24px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,#fff 50%)}
 .ENG{flex:1 1 150px;max-width:240px}
 .pin{-webkit-text-security:disc}
+
+/* Setup: drop-down sections */
+.section > summary { cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:10px; padding:14px 16px; margin:10px 0; background:var(--card); border:1px solid var(--line); border-radius:8px; font-weight:600; font-size:1.1rem; list-style:none; }
+.section > summary::-webkit-details-marker { display:none; }
+.section > summary::after { content:"▼"; font-size:.8rem; }
+.section[open] > summary::after { content:"▲"; }

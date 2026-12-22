@@ -442,8 +442,7 @@ async function runImport(){
   importing = false; refresh.last = ""; document.activeElement?.blur(); await refresh();
 }
 
-const transferHtml = () => `<h3>Import and export</h3>
-    <div class="card form">
+const transferHtml = () => `<div class="card form">
       <p class="muted" style="margin:0">Export a list, edit it in Excel, save it as CSV, then import it. Importing adds and updates entries, and never deletes any. PINs are never exported.</p>
       ${Object.entries(KINDS).map(([key,k]) => `<div class="row"><span class="grow"><strong>${k.label}</strong></span><button data-export="${key}">Export</button><button data-import="${key}"${importing?" disabled":""}>Import</button></div>`).join("")}
       <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
@@ -464,31 +463,32 @@ function transferHandlers(){
   $("#csvCancel") && ($("#csvCancel").onclick = e => { pending = null; e.target.blur(); setupView(); });
 }
 
+// Setup sections start closed; this remembers the open ones when the page redraws
+const openSections = new Set();
+const section = (name, html) => `<details class="section" data-section="${name}"${openSections.has(name)?" open":""}><summary>${name}</summary>${html}</details>`;
 let editing = ""; // "bay:CODE" or "person:ID" while that row is open in Setup
 function setupView(){
   if ($("#addBay") && document.activeElement?.closest("form")) return;
-  $("#view").innerHTML = `<h2>Bays</h2>
-    <h3>Add an engineer bay</h3>
+  $("#view").innerHTML = `<h2>Setup</h2>
+    ${section("Bays", `<h3>Add an engineer bay</h3>
     <form id="addEng" class="row card"><input id="en" class="grow" placeholder="Engineer's name" required maxlength="40" aria-label="Engineer's name"><input id="er" class="grow" value="Engineers" required maxlength="40" aria-label="Rack or area"><button class="primary">Add engineer bay</button></form>
     <h3>Add a numbered bay</h3>
     <form id="addBay" class="row card"><input id="bc" class="grow" placeholder="Bay code, e.g. M-05" required pattern="[A-Za-z0-9\\-]+" title="Letters, numbers and hyphens" aria-label="Bay code">
       <select id="bs" aria-label="Size">${SIZES.map(s=>`<option>${s}</option>`).join("")}</select>
       <input id="br" class="grow" placeholder="Row, e.g. Rack A" required aria-label="Row"><button class="primary">Add bay</button></form>
-    <div class="card">${bays.map(b=> editing === "bay:"+b.code ? `<form class="row" style="padding:4px 0" data-bayform="${esc(b.code)}">${b.size === "ENG" ? `<input class="grow" data-label value="${esc(nameOf(b.code))}" required maxlength="40" aria-label="Engineer name">` : `<strong class="grow">${esc(b.code)}</strong><select aria-label="Size">${SIZES.map(z=>`<option${z===b.size?" selected":""}>${z}</option>`).join("")}</select>`}<input data-rackname value="${esc(b.row)}" required maxlength="40" aria-label="Rack"><button class="primary">Save</button><button type="button" data-cancel>Cancel</button></form>` : `<div class="row" style="padding:4px 0"><span class="grow"><strong>${esc(nameOf(b.code))}</strong> · ${sizeText(b)} · ${esc(b.row)}</span><button data-edit="bay:${esc(b.code)}">Edit</button><button class="danger" data-bay="${esc(b.code)}">Delete</button></div>`).join("") || "No bays yet."}</div>
-    <h3>Rack order</h3>
-    <div class="card">${[...new Set(bays.map(b=>b.row))].map((row,i,all)=>`<div class="row" style="padding:4px 0"><span class="grow">${esc(row)}</span><button data-move="${i}" data-by="-1" aria-label="Move ${esc(row)} up"${i?"":" disabled"}>▲</button><button data-move="${i}" data-by="1" aria-label="Move ${esc(row)} down"${i<all.length-1?"":" disabled"}>▼</button></div>`).join("") || "No racks yet."}</div>
-    <h3>People</h3>
-    <form id="addP" class="row card"><input id="pn" class="grow" placeholder="Name" required aria-label="Name"><input id="pp" inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="4-digit PIN" required autocomplete="off" aria-label="4-digit PIN"><button class="primary">Add person</button></form>
-    <div class="card">${people.map(p=> editing === "person:"+p.id ? `<form class="row" style="padding:4px 0" data-personform="${esc(p.id)}"><input class="grow" value="${esc(p.name)}" required maxlength="60" aria-label="Name"><input inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="New PIN (optional)" autocomplete="off" style="width:170px" aria-label="New PIN"><button class="primary">Save</button><button type="button" data-cancel>Cancel</button></form>` : `<div class="row" style="padding:4px 0"><span class="grow">${esc(p.name)}</span><button data-edit="person:${esc(p.id)}">Edit</button><button class="danger" data-p="${esc(p.id)}">Delete</button></div>`).join("") || "No people yet."}</div>
-    ${transferHtml()}
-    <h3>Appearance</h3>
-    <form class="card form" id="look" onsubmit="return false">
+    <div class="card">${bays.map(b=> editing === "bay:"+b.code ? `<form class="row" style="padding:4px 0" data-bayform="${esc(b.code)}">${b.size === "ENG" ? `<input class="grow" data-label value="${esc(nameOf(b.code))}" required maxlength="40" aria-label="Engineer name">` : `<strong class="grow">${esc(b.code)}</strong><select aria-label="Size">${SIZES.map(z=>`<option${z===b.size?" selected":""}>${z}</option>`).join("")}</select>`}<input data-rackname value="${esc(b.row)}" required maxlength="40" aria-label="Rack"><button class="primary">Save</button><button type="button" data-cancel>Cancel</button></form>` : `<div class="row" style="padding:4px 0"><span class="grow"><strong>${esc(nameOf(b.code))}</strong> · ${sizeText(b)} · ${esc(b.row)}</span><button data-edit="bay:${esc(b.code)}">Edit</button><button class="danger" data-bay="${esc(b.code)}">Delete</button></div>`).join("") || "No bays yet."}</div>`)}
+    ${section("Rack order", `<div class="card">${[...new Set(bays.map(b=>b.row))].map((row,i,all)=>`<div class="row" style="padding:4px 0"><span class="grow">${esc(row)}</span><button data-move="${i}" data-by="-1" aria-label="Move ${esc(row)} up"${i?"":" disabled"}>▲</button><button data-move="${i}" data-by="1" aria-label="Move ${esc(row)} down"${i<all.length-1?"":" disabled"}>▼</button></div>`).join("") || "No racks yet."}</div>`)}
+    ${section("People", `<form id="addP" class="row card"><input id="pn" class="grow" placeholder="Name" required aria-label="Name"><input id="pp" inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="4-digit PIN" required autocomplete="off" aria-label="4-digit PIN"><button class="primary">Add person</button></form>
+    <div class="card">${people.map(p=> editing === "person:"+p.id ? `<form class="row" style="padding:4px 0" data-personform="${esc(p.id)}"><input class="grow" value="${esc(p.name)}" required maxlength="60" aria-label="Name"><input inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="New PIN (optional)" autocomplete="off" style="width:170px" aria-label="New PIN"><button class="primary">Save</button><button type="button" data-cancel>Cancel</button></form>` : `<div class="row" style="padding:4px 0"><span class="grow">${esc(p.name)}</span><button data-edit="person:${esc(p.id)}">Edit</button><button class="danger" data-p="${esc(p.id)}">Delete</button></div>`).join("") || "No people yet."}</div>`)}
+    ${section("Import and export", transferHtml())}
+    ${section("Appearance", `<form class="card form" id="look" onsubmit="return false">
       <label>Company logo<input type="file" id="logoFile" accept="image/*"></label>
       ${look.logo ? `<button type="button" id="noLogo">Remove logo</button>` : ""}
       ${COLOURS.map(([k,label,token])=>`<label class="check"><input type="color" data-colour="${k}" value="${hex(look[k]) || getComputedStyle(document.documentElement).getPropertyValue(token).trim().replace(/^#(.)(.)(.)$/,"#$1$1$2$2$3$3")}"><span>${label}</span></label>`).join("")}
       ${[...new Set(bays.map(b=>b.row))].map(row=>`<label class="check"><input type="color" data-rack="${esc(row)}" value="${hex(look.racks?.[row]) || "#ffffff"}"><span>${esc(row)} background</span></label>`).join("")}
       <button type="button" id="defaults">Use the default colours</button>
-    </form>`;
+    </form>`)}`;
+  document.querySelectorAll("[data-section]").forEach(d => d.ontoggle = () => { if (d.isConnected) openSections[d.open ? "add" : "delete"](d.dataset.section); });
   document.querySelectorAll("[data-colour]").forEach(i => i.onchange = () => { i.blur(); saveLook({[i.dataset.colour]:i.value}); });
   document.querySelectorAll("[data-rack]").forEach(i => i.onchange = () => { i.blur(); saveLook({racks:{...look.racks, [i.dataset.rack]:i.value}}); });
   $("#defaults").onclick = e => { e.target.blur(); run(sb.from("settings").update({data:{...(look.logo && {logo:look.logo}), ...(look.rackOrder && {rackOrder:look.rackOrder}), ...(look.plan && {plan:look.plan})}}).eq("id",1)).then(refresh); };
