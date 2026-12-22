@@ -66,6 +66,9 @@ async function saveLook(change){
   if (await run(sb.from("settings").update({data:next}).eq("id",1))) refresh();
 }
 
+// bays saved under the old name "Engineers" show as "Engineer Bays", keeping their order and colour
+const rackName = r => r === "Engineers" ? "Engineer Bays" : r;
+
 async function refresh(){
   const [b, i, l, p] = await Promise.all([
     sb.from("bays").select("*"),
@@ -78,7 +81,9 @@ async function refresh(){
   if (next === refresh.last) return;
   refresh.last = next;
   look = l.data.data || {};
-  bays = b.data.map(x => ({code:x.code, size:x.size, row:x.rack, label:x.label || ""})); sortBays();
+  if (look.rackOrder) look.rackOrder = look.rackOrder.map(rackName);
+  if (look.racks) look.racks = Object.fromEntries(Object.entries(look.racks).map(([k,v]) => [rackName(k), v]));
+  bays = b.data.map(x => ({code:x.code, size:x.size, row:rackName(x.rack), label:x.label || ""})); sortBays();
   items = i.data.map(toItem);
   people = p.data.sort((a,b)=>a.name.localeCompare(b.name));
   loaded = true; applyLook(); render();
@@ -444,7 +449,7 @@ async function runImport(){
       else if (old) updated++; else { added++; people.push({id:null, name:r.name}); }
       continue;
     }
-    const rack = r.rack || (kind === "engineers" ? "Engineers" : "");
+    const rack = r.rack || (kind === "engineers" ? "Engineer Bays" : "");
     if (!rack || rack.length > 40) { problem(n, "needs a rack name of up to 40 characters."); continue; }
     let old, fresh, change;
     if (kind === "engineers") {
@@ -580,7 +585,7 @@ function setupView(){
   if ($("#addBay") && document.activeElement?.closest("form")) return;
   $("#view").innerHTML = `<h2>Setup</h2>
     ${section("Bays", `<h3>Add an engineer bay</h3>
-    <form id="addEng" class="row card"><input id="en" class="grow" placeholder="Engineer's name" required maxlength="40" aria-label="Engineer's name"><input id="er" class="grow" value="Engineers" required maxlength="40" aria-label="Rack or area"><button class="primary">Add engineer bay</button></form>
+    <form id="addEng" class="row card"><input id="en" class="grow" placeholder="Engineer's name" required maxlength="40" aria-label="Engineer's name"><input id="er" class="grow" value="Engineer Bays" required maxlength="40" aria-label="Rack or area"><button class="primary">Add engineer bay</button></form>
     <h3>Add a numbered bay</h3>
     <form id="addBay" class="row card"><input id="bc" class="grow" placeholder="Bay code, e.g. M-05" required pattern="[A-Za-z0-9\\-]+" title="Letters, numbers and hyphens" aria-label="Bay code">
       <select id="bs" aria-label="Size">${SIZES.map(s=>`<option>${s}</option>`).join("")}</select>
