@@ -227,12 +227,14 @@ const openRacks = new Set();
 let showPlan = (() => { try { return localStorage.getItem("mapView") === "plan"; } catch { return false; } })();
 function choosePlan(on){ showPlan = on; try { localStorage.setItem("mapView", on ? "plan" : "racks"); } catch {} }
 
+let showAll = (() => { try { return localStorage.getItem("mapAll") === "yes"; } catch { return false; } })();
+
 function mapView(){
   if (draft) return; // a background refresh mustn't undo the arranging
 
   if (!$("#q")) {
     $("#view").innerHTML = `<input id="q" class="search" type="search" placeholder="Search job number, PO number or user" aria-label="Search job number, PO number or user" value="${esc(query)}">
-      <div class="row" style="margin-top:8px;justify-content:space-between"><label class="check"><input type="checkbox" id="old"> Include removed equipment</label>${admin() ? `<button id="arrange">Arrange map</button>` : ""}</div><div id="results"></div>`;
+      <div class="row" style="margin-top:8px;justify-content:space-between"><label class="check"><input type="checkbox" id="old"> Include removed equipment</label><span class="row"><button id="showAll"></button>${admin() ? `<button id="arrange">Arrange map</button>` : ""}</span></div><div id="results"></div>`;
     $("#q").oninput = e => { query = e.target.value; drawMap(); };
     $("#old").onchange = async e => {
       if (!e.target.checked) { history = null; return drawMap(); }
@@ -241,6 +243,11 @@ function mapView(){
       history = data.map(toItem); drawMap();
     };
     history = null;
+    $("#showAll").onclick = () => {
+      showAll = !showAll;
+      try { localStorage.setItem("mapAll", showAll ? "yes" : "no"); } catch {}
+      drawMap();
+    };
     $("#arrange") && ($("#arrange").onclick = () => startArranging(look.plan));
   }
   drawMap();
@@ -263,13 +270,17 @@ function drawMap(){
     const inRow = bays.filter(b=>b.row===row), used = inRow.filter(b => active(b.code).length).length;
     // while searching, only the racks with a match are open
     const open = q ? inRow.some(b => active(b.code).some(i=>matches(i,q))) : openRacks.has(row);
-    h += `<div class="group${open?" open":""}"><button class="grouphead" data-rack-name="${esc(row)}" aria-expanded="${open}"><span class="grow">${esc(row)}</span><span class="counts"><i class="dot" style="background:var(--free)"></i>${inRow.length-used} free <i class="dot" style="background:var(--taken)"></i>${used} taken</span></button>
-    <div class="groupbody"><div><div class="rack"${rc ? ` style="background:${rc};border-color:${rc}"` : ""}>` + inRow.map(b => {
+    const style = rc ? ` style="background:${rc};border-color:${rc}"` : "";
+    h += (showAll ? `<h3>${esc(row)}</h3><div class="rack"${style}>` : `<div class="group${open?" open":""}"><button class="grouphead" data-rack-name="${esc(row)}" aria-expanded="${open}"><span class="grow">${esc(row)}</span><span class="counts"><i class="dot" style="background:var(--free)"></i>${inRow.length-used} free <i class="dot" style="background:var(--taken)"></i>${used} taken</span></button>
+    <div class="groupbody"><div><div class="rack"${style}>`) + inRow.map(b => {
       const list = active(b.code), dim = q && !list.some(i=>matches(i,q));
       return `<a class="bay ${b.size} ${list.length?"taken":"free"}${dim?" dim":""}" href="#${slug(esc(b.code))}"><span class="code">${esc(nameOf(b.code))}</span>${list.length ? list.slice(0,3).map(i=>`<span>Job ${esc(i.job)} · PO ${esc(i.po)}</span>`).join("") + (list.length>3?`<span>+${list.length-3} more</span>`:"") : "<span>Free</span>"}</a>`;
-    }).join("") + `</div></div></div></div>`;
+    }).join("") + (showAll ? `</div>` : `</div></div></div></div>`);
   }
   $("#results").innerHTML = h;
+  // the floor plan already shows every bay
+  $("#showAll").textContent = showAll ? "Show rack buttons" : "Show all bays";
+  $("#showAll").hidden = showPlan && !!look.plan;
   document.querySelectorAll(".grouphead").forEach(button => button.onclick = () => {
     const open = button.parentElement.classList.toggle("open"), name = button.dataset.rackName;
     button.setAttribute("aria-expanded", open);
