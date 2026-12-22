@@ -837,7 +837,7 @@ async function start(){
   if (!session) return signInView();
   const {data, error} = await sb.rpc("my_role");
   if (error) { $("#view").innerHTML = `<p class="card">Can't reach the stock data. Check the Wi-Fi.</p>`; setTimeout(start, 5000); return; }
-  if (!data) { await sb.auth.signOut(); return signInView("This sign-in hasn't been given access."); }
+  if (!data) { await sb.auth.signOut({scope:"local"}); return signInView("This sign-in hasn't been given access."); }
   role = data;
   $("nav").hidden = $("#signout").hidden = false;
   document.querySelectorAll("[data-admin]").forEach(a => a.hidden = !admin());
@@ -848,7 +848,7 @@ async function start(){
 
 $("#signout").onclick = async e => {
   if (e.target.textContent === "Sign out") { e.target.textContent = "Tap again to sign out"; return; }
-  e.target.textContent = "Sign out"; await sb.auth.signOut(); window.history.replaceState(null, "", location.pathname); signInView();
+  e.target.textContent = "Sign out"; await sb.auth.signOut({scope:"local"}); window.history.replaceState(null, "", location.pathname); signInView();
 };
 document.addEventListener("visibilitychange", () => { if (!document.hidden && loaded) refresh(); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
