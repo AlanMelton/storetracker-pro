@@ -242,18 +242,19 @@ function labelsView(){
   $("#print").onclick = () => window.print();
 }
 
+let editing = ""; // "bay:CODE" or "person:ID" while that row is open in Setup
 function setupView(){
   if ($("#addBay") && document.activeElement?.closest("form")) return;
   $("#view").innerHTML = `<h2>Bays</h2>
     <form id="addBay" class="row card"><input id="bc" class="grow" placeholder="Bay code, e.g. M-05" required pattern="[A-Za-z0-9\\-]+" title="Letters, numbers and hyphens" aria-label="Bay code">
       <select id="bs" aria-label="Size">${SIZES.map(s=>`<option>${s}</option>`).join("")}</select>
       <input id="br" class="grow" placeholder="Row, e.g. Rack A" required aria-label="Row"><button class="primary">Add bay</button></form>
-    <div class="card">${bays.map(b=>`<div class="row" style="padding:4px 0"><span class="grow"><strong>${esc(b.code)}</strong> · ${b.size} · ${esc(b.row)}</span><button class="danger" data-bay="${esc(b.code)}">Delete</button></div>`).join("") || "No bays yet."}</div>
+    <div class="card">${bays.map(b=> editing === "bay:"+b.code ? `<form class="row" style="padding:4px 0" data-bayform="${esc(b.code)}"><strong class="grow">${esc(b.code)}</strong><select aria-label="Size">${SIZES.map(z=>`<option${z===b.size?" selected":""}>${z}</option>`).join("")}</select><input value="${esc(b.row)}" required maxlength="40" aria-label="Rack"><button class="primary">Save</button><button type="button" data-cancel>Cancel</button></form>` : `<div class="row" style="padding:4px 0"><span class="grow"><strong>${esc(b.code)}</strong> · ${b.size} · ${esc(b.row)}</span><button data-edit="bay:${esc(b.code)}">Edit</button><button class="danger" data-bay="${esc(b.code)}">Delete</button></div>`).join("") || "No bays yet."}</div>
     <h3>Rack order</h3>
     <div class="card">${[...new Set(bays.map(b=>b.row))].map((row,i,all)=>`<div class="row" style="padding:4px 0"><span class="grow">${esc(row)}</span><button data-move="${i}" data-by="-1" aria-label="Move ${esc(row)} up"${i?"":" disabled"}>▲</button><button data-move="${i}" data-by="1" aria-label="Move ${esc(row)} down"${i<all.length-1?"":" disabled"}>▼</button></div>`).join("") || "No racks yet."}</div>
     <h3>People</h3>
     <form id="addP" class="row card"><input id="pn" class="grow" placeholder="Name" required aria-label="Name"><input id="pp" inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="4-digit PIN" required autocomplete="off" aria-label="4-digit PIN"><button class="primary">Add person</button></form>
-    <div class="card">${people.map(p=>`<form class="row" style="padding:4px 0" data-pin="${esc(p.id)}"><span class="grow">${esc(p.name)} </span><input id="np-${esc(p.id)}" inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="New PIN" required autocomplete="off" style="width:110px" aria-label="New PIN for ${esc(p.name)}"><button>Save PIN</button><button type="button" class="danger" data-p="${esc(p.id)}">Delete</button></form>`).join("") || "No people yet."}</div>
+    <div class="card">${people.map(p=> editing === "person:"+p.id ? `<form class="row" style="padding:4px 0" data-personform="${esc(p.id)}"><input class="grow" value="${esc(p.name)}" required maxlength="60" aria-label="Name"><input inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="New PIN (optional)" autocomplete="off" style="width:170px" aria-label="New PIN"><button class="primary">Save</button><button type="button" data-cancel>Cancel</button></form>` : `<div class="row" style="padding:4px 0"><span class="grow">${esc(p.name)}</span><button data-edit="person:${esc(p.id)}">Edit</button><button class="danger" data-p="${esc(p.id)}">Delete</button></div>`).join("") || "No people yet."}</div>
     <h3>Appearance</h3>
     <form class="card form" id="look" onsubmit="return false">
       <label>Company logo<input type="file" id="logoFile" accept="image/*"></label>
@@ -288,8 +289,30 @@ function setupView(){
     [order[i], order[j]] = [order[j], order[i]];
     btn.blur(); saveLook({rackOrder:order});
   });
-  document.querySelectorAll("[data-pin]").forEach(form => form.onsubmit = e => {
-    e.preventDefault(); person(form.dataset.pin, null, form.querySelector("input").value, form, "PIN saved.");
+  const show = what => { editing = what; document.activeElement?.blur(); setupView(); };
+  document.querySelectorAll("[data-edit]").forEach(btn => btn.onclick = () => show(btn.dataset.edit));
+  document.querySelectorAll("[data-cancel]").forEach(btn => btn.onclick = () => show(""));
+  document.querySelectorAll("[data-bayform]").forEach(form => form.onsubmit = async e => {
+    e.preventDefault();
+    const size = form.querySelector("select").value, rack = form.querySelector("input").value.trim();
+    if (!rack) return say("Enter a rack name.");
+    if (await run(sb.from("bays").update({size, rack}).eq("code", form.dataset.bayform))) { await refresh(); show(""); say("Bay saved."); }
+  });
+  document.querySelectorAll("[data-personform]").forEach(form => form.onsubmit = async e => {
+    e.preventDefault();
+    const id = form.dataset.personform, [nameBox, pinBox] = form.querySelectorAll("input");
+    const name = nameBox.value.trim(), pin = pinBox.value, old = people.find(p => p.id === id)?.name;
+    if (!name) return say("Enter a name.");
+    if (pin) {
+      const res = await run(sb.rpc("save_person", {p_id:id, p_name:null, p_pin:pin}));
+      if (!res) return;
+      if (res.error) return say(res.error);
+    }
+    if (name !== old) {
+      const {error} = await sb.from("people").update({name}).eq("id", id);
+      if (error) return say(error.code === "23505" ? "That name is already on the list." : error.code === "42501" ? "Run the database update first, then try again." : "Name not saved. Check the Wi-Fi.");
+    }
+    await refresh(); show(""); say("Saved.");
   });
   $("#addBay").onsubmit = async e => {
     e.preventDefault();
@@ -308,7 +331,7 @@ function setupView(){
   });
 }
 
-window.addEventListener("hashchange", () => { clearTimeout(back); if (!route().startsWith("bay-")) scanned = false; delete $("#view").dataset.bay; $("#view").innerHTML = ""; render(); });
+window.addEventListener("hashchange", () => { editing = ""; clearTimeout(back); if (!route().startsWith("bay-")) scanned = false; delete $("#view").dataset.bay; $("#view").innerHTML = ""; render(); });
 
 function signInView(message){
   clearInterval(timerId); stopCam(); loaded = false; refresh.last = ""; role = "";

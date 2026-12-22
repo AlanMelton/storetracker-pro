@@ -140,3 +140,7 @@ grant select, update on public.settings to authenticated;
 revoke execute on all functions in schema public from public, anon, authenticated;
 grant execute on function public.my_role(), public.identify_pin(text), public.book_in(text,text,text,text),
   public.take_out(text,uuid[]), public.save_person(uuid,text,text) to authenticated;
+
+-- Admins can rename people.
+create policy people_edit on public.people for update to authenticated using (public.my_role() = 'admin') with check (public.my_role() = 'admin');
+grant update (name) on public.people to authenticated;
