@@ -68,3 +68,9 @@ button:disabled{opacity:.35;cursor:default}
 .section > summary::-webkit-details-marker { display:none; }
 .section > summary::after { content:"▼"; font-size:.8rem; }
 .section[open] > summary::after { content:"▲"; }
+
+/* activity log */
+.pick > summary { cursor:pointer; border:1px solid var(--line); border-radius:6px; padding:10px 12px; overflow-wrap:anywhere; }
+.picks { display:grid; grid-template-columns:repeat(auto-fill,minmax(130px,1fr)); gap:6px 12px; max-height:240px; overflow:auto; margin:10px 0; }
+.entry { padding:8px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.entry:last-child { border-bottom:0; }

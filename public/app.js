@@ -86,7 +86,7 @@ async function refresh(){
 
 function render(){
   let r = route();
-  if (!admin() && (r === "labels" || r === "setup")) r = "scan";
+  if (!admin() && (r === "labels" || r === "setup" || r === "log")) r = "scan";
   document.querySelectorAll("nav a").forEach(a => a.getAttribute("href")==="#"+r ? a.setAttribute("aria-current","page") : a.removeAttribute("aria-current"));
   if (r !== "scan") stopCam();
   if (!loaded) return;
@@ -94,6 +94,7 @@ function render(){
   else if (r.startsWith("bay-")) bayView(r.slice(4));
   else if (r === "labels" && admin()) labelsView();
   else if (r === "setup" && admin()) setupView();
+  else if (r === "log" && admin()) logView();
   else mapView();
 }
 
@@ -461,6 +462,88 @@ function transferHandlers(){
   };
   $("#csvGo") && ($("#csvGo").onclick = runImport);
   $("#csvCancel") && ($("#csvCancel").onclick = e => { pending = null; e.target.blur(); setupView(); });
+}
+
+// Activity log: every booking in, take out and move, newest first
+const day = d => d.toLocaleDateString("en-CA"); // yyyy-mm-dd, local time
+const logFilter = {from:"", to:"", bays:new Set(), person:"", text:""};
+let logEvents = null;
+
+function eventsFrom(list, start, end){
+  const events = [];
+  for (const i of list) {
+    const add = (at, what, by) => { if (at >= start && at < end) events.push({at, bay:i.bay, what, by, job:i.job, po:i.po}); };
+    add(i.at, i.movedFrom ? `Moved in from ${nameOf(i.movedFrom)}` : "Booked in", i.by);
+    if (!i.active) add(i.removedAt, i.movedTo ? `Moved out to ${nameOf(i.movedTo)}` : "Taken out", i.removedBy);
+  }
+  return events.sort((a,b) => b.at - a.at);
+}
+
+async function searchLog(){
+  const start = new Date(logFilter.from + "T00:00"), end = new Date(logFilter.to + "T00:00");
+  end.setDate(end.getDate() + 1);
+  if (!(start < end)) return say("The From date must be before the To date.");
+  const a = start.toISOString(), b = end.toISOString(), rows = [];
+  $("#logResults").innerHTML = `<p class="muted">Searching…</p>`;
+  for (let at = 0; ; at += 1000) { // the database sends at most 1000 at a time
+    const res = await sb.from("items").select("*").or(`and(added_at.gte.${a},added_at.lt.${b}),and(removed_at.gte.${a},removed_at.lt.${b})`).order("added_at").order("id").range(at, at + 999);
+    if (res.error) { logEvents = null; showLog(); return say("Can't get the log. Check the Wi-Fi."); }
+    rows.push(...res.data);
+    if (res.data.length < 1000) break;
+  }
+  const text = logFilter.text.toLowerCase();
+  logEvents = eventsFrom(rows.map(toItem), start.getTime(), end.getTime()).filter(e =>
+    (!logFilter.bays.size || logFilter.bays.has(e.bay)) &&
+    (!logFilter.person || e.by === logFilter.person) &&
+    (!text || e.job.toLowerCase().includes(text) || e.po.toLowerCase().includes(text)));
+  showLog();
+}
+
+const stamp = t => new Date(t).toLocaleString("en-GB",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
+
+function showLog(){
+  const box = $("#logResults");
+  if (!box) return;
+  if (!logEvents) { box.innerHTML = ""; return; }
+  box.innerHTML = !logEvents.length ? `<p class="card">Nothing found. Try a longer time or fewer filters.</p>` :
+    `<div class="row"><strong class="grow">${logEvents.length} ${logEvents.length === 1 ? "entry" : "entries"}</strong><button id="logExport">Export</button></div>
+    <div class="card">${logEvents.map(e => `<div class="entry"><div><strong>${esc(nameOf(e.bay))}</strong> · ${esc(e.what)} by <strong>${esc(e.by)}</strong></div><div>Job ${esc(e.job)} · PO ${esc(e.po)}</div><div class="muted">${stamp(e.at)}</div></div>`).join("")}</div>`;
+  $("#logExport") && ($("#logExport").onclick = () => {
+    const link = document.createElement("a");
+    const rows = [["date and time","bay","action","person","job","po"], ...logEvents.map(e => [stamp(e.at), nameOf(e.bay), e.what, e.by, e.job, e.po])];
+    link.href = URL.createObjectURL(new Blob(["\uFEFF" + toCsv(rows)], {type:"text/csv"}));
+    link.download = `storetracker-log-${logFilter.from}-to-${logFilter.to}.csv`;
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+  });
+}
+
+function logView(){
+  if ($("#logForm")) return; // data updates must not reset the filters
+  if (!logFilter.from) { const d = new Date(); logFilter.to = day(d); d.setDate(d.getDate() - 30); logFilter.from = day(d); }
+  const chosen = () => logFilter.bays.size ? [...logFilter.bays].map(nameOf).join(", ") : "All bays";
+  const names = [...new Set([...people.map(p => p.name), logFilter.person].filter(Boolean))];
+  $("#view").innerHTML = `<h2>Activity log</h2>
+    <form id="logForm" class="card form">
+      <div class="row"><label class="grow">From<input type="date" id="logFrom" value="${logFilter.from}" required></label><label class="grow">To<input type="date" id="logTo" value="${logFilter.to}" required></label></div>
+      <details class="pick"><summary>Bays: <span id="logChosen">${esc(chosen())}</span></summary>
+        <div class="picks">${bays.map(b => `<label class="check"><input type="checkbox" value="${esc(b.code)}"${logFilter.bays.has(b.code) ? " checked" : ""}><span>${esc(nameOf(b.code))}</span></label>`).join("")}</div>
+        <button type="button" id="logAll">All bays</button></details>
+      <label>Person<select id="logPerson"><option value="">Anyone</option>${names.map(n => `<option${n === logFilter.person ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+      <label>Job or PO number (optional)<input id="logText" value="${esc(logFilter.text)}" autocomplete="off"></label>
+      <button class="primary">Show activity</button>
+    </form>
+    <div id="logResults"></div>`;
+  const boxes = [...document.querySelectorAll(".picks input")];
+  const picked = () => { logFilter.bays = new Set(boxes.filter(x => x.checked).map(x => x.value)); $("#logChosen").textContent = chosen(); };
+  boxes.forEach(x => x.onchange = picked);
+  $("#logAll").onclick = () => { boxes.forEach(x => x.checked = false); picked(); };
+  $("#logForm").onsubmit = e => {
+    e.preventDefault();
+    Object.assign(logFilter, {from:$("#logFrom").value, to:$("#logTo").value, person:$("#logPerson").value, text:$("#logText").value.trim()});
+    searchLog();
+  };
+  showLog();
 }
 
 // Setup sections start closed; this remembers the open ones when the page redraws
