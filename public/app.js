@@ -336,6 +336,120 @@ function labelsView(){
   $("#print").onclick = () => window.print();
 }
 
+// ---- import and export (CSV, which Excel opens and saves) ----
+let pending = null, report = [], importing = false; // a chosen file awaiting confirmation, and the last result
+const byName = (list, key, value) => list.find(x => String(x[key]).toLowerCase() === value.toLowerCase());
+const KINDS = {
+  engineers: {label:"Engineer bays", cols:["name","rack"], rows:() => bays.filter(b => b.size === "ENG").map(b => [b.label, b.row])},
+  bays: {label:"Numbered bays", cols:["code","size","rack"], rows:() => bays.filter(b => b.size !== "ENG").map(b => [b.code, b.size, b.row])},
+  racks: {label:"Rack order", cols:["rack"], rows:() => [...new Set(bays.map(b => b.row))].map(r => [r])},
+  people: {label:"People", cols:["name","pin"], rows:() => people.map(p => [p.name, ""])}
+};
+
+// a leading quote stops Excel treating a cell as a formula
+const toCsv = rows => rows.map(r => r.map(v => { let t = String(v ?? ""); if (/^[=+\-@]/.test(t)) t = "'" + t; return /[",\r\n]/.test(t) ? `"${t.replace(/"/g,'""')}"` : t; }).join(",")).join("\r\n") + "\r\n";
+
+function parseCsv(text){
+  text = text.replace(/^\uFEFF/, "");
+  const first = text.split(/\r?\n/)[0], sep = first.includes(";") && !first.includes(",") ? ";" : ",";
+  const rows = []; let row = [], cell = "", quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) { if (c !== '"') cell += c; else if (text[i+1] === '"') { cell += '"'; i++; } else quoted = false; }
+    else if (c === '"') quoted = true;
+    else if (c === sep) { row.push(cell); cell = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i+1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
+    else cell += c;
+  }
+  row.push(cell); rows.push(row);
+  return rows.map(r => r.map(v => v.trim().replace(/^'(?=[=+\-@])/, ""))).filter(r => r.some(Boolean));
+}
+
+function download(kind){
+  const k = KINDS[kind], a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\uFEFF" + toCsv([k.cols, ...k.rows()])], {type:"text/csv"}));
+  a.download = `storetracker-${kind}.csv`; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+async function readImport(kind, file){
+  const rows = parseCsv(await file.text()), head = (rows.shift() || []).map(h => h.toLowerCase());
+  const k = KINDS[kind], at = k.cols.map(c => head.indexOf(c));
+  report = []; pending = null;
+  if (at.includes(-1)) report = [`That file needs these column headings: ${k.cols.join(", ")}. Export first to get the right layout.`];
+  else if (!rows.length) report = ["That file has headings but no rows."];
+  else pending = {kind, rows: rows.map(r => Object.fromEntries(k.cols.map((c,i) => [c, r[at[i]] || ""])))};
+}
+
+// adds new entries and updates matching ones; never deletes
+async function runImport(){
+  const {kind, rows} = pending; pending = null; importing = true; report = []; setupView();
+  let added = 0, updated = 0, same = 0; const problems = [];
+  const problem = (n, why) => problems.push(`Row ${n}: ${why}`);
+  const failed = "not saved. Check the Wi-Fi.";
+  if (kind === "racks") {
+    const order = [...new Set(rows.map(r => r.rack).filter(Boolean))];
+    const {error} = await sb.from("settings").update({data:{...look, rackOrder:order}}).eq("id",1);
+    if (error) problems.push("Rack order " + failed); else { look.rackOrder = order; updated = order.length; }
+  } else for (const [i, r] of rows.entries()) {
+    const n = i + 2; // row number as Excel shows it
+    if (kind === "people") {
+      const old = byName(people, "name", r.name), pin = /^\d{1,4}$/.test(r.pin) ? r.pin.padStart(4,"0") : r.pin;
+      if (!r.name || r.name.length > 60) { problem(n, "needs a name of up to 60 characters."); continue; }
+      if (old && !pin) { same++; continue; }
+      if (!/^\d{4}$/.test(pin)) { problem(n, `${r.name} needs a 4-digit PIN.`); continue; }
+      const {data, error} = await sb.rpc("save_person", {p_id:old?.id || null, p_name:r.name, p_pin:pin});
+      if (error || data.error) problem(n, `${r.name}: ${data?.error || failed}`);
+      else if (old) updated++; else { added++; people.push({id:null, name:r.name}); }
+      continue;
+    }
+    const rack = r.rack || (kind === "engineers" ? "Engineers" : "");
+    if (!rack || rack.length > 40) { problem(n, "needs a rack name of up to 40 characters."); continue; }
+    let old, fresh, change;
+    if (kind === "engineers") {
+      if (!r.name || r.name.length > 40) { problem(n, "needs a name of up to 40 characters."); continue; }
+      old = byName(bays.filter(b => b.size === "ENG"), "label", r.name);
+      change = {rack}; fresh = old ? null : {code:engineerCode(r.name), size:"ENG", rack, label:r.name};
+    } else {
+      const code = r.code.toUpperCase(), size = r.size.toUpperCase();
+      if (!/^[A-Z0-9-]{1,20}$/.test(code)) { problem(n, "the code can only use letters, numbers and hyphens (up to 20)."); continue; }
+      if (!SIZES.includes(size)) { problem(n, `${code}: size must be ${SIZES.join(", ")}.`); continue; }
+      old = bays.find(b => b.code === code);
+      if (old?.size === "ENG") { problem(n, `${code} is an engineer bay.`); continue; }
+      change = {size, rack}; fresh = old ? null : {code, size, rack};
+    }
+    if (old && old.row === rack && (kind === "engineers" || old.size === change.size)) { same++; continue; }
+    const {error} = old ? await sb.from("bays").update(change).eq("code", old.code) : await sb.from("bays").insert(fresh);
+    if (error) { problem(n, failed); continue; }
+    if (old) { updated++; Object.assign(old, {row:rack, size:change.size || old.size}); }
+    else { added++; bays.push({code:fresh.code, size:fresh.size, row:rack, label:fresh.label || ""}); }
+  }
+  report = [kind === "racks" ? (problems.length ? "Nothing changed." : `Rack order saved (${updated} racks).`) : `${added} added, ${updated} updated, ${same} unchanged, ${problems.length} skipped.`, ...problems];
+  importing = false; refresh.last = ""; document.activeElement?.blur(); await refresh();
+}
+
+const transferHtml = () => `<h3>Import and export</h3>
+    <div class="card form">
+      <p class="muted" style="margin:0">Export a list, edit it in Excel, save it as CSV, then import it. Importing adds and updates entries, and never deletes any. PINs are never exported.</p>
+      ${Object.entries(KINDS).map(([key,k]) => `<div class="row"><span class="grow"><strong>${k.label}</strong></span><button data-export="${key}">Export</button><button data-import="${key}"${importing?" disabled":""}>Import</button></div>`).join("")}
+      <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
+      ${pending ? `<div class="row"><span class="grow">${KINDS[pending.kind].label}: ${pending.rows.length} rows ready.</span><button class="primary" id="csvGo">Import now</button><button id="csvCancel">Cancel</button></div>` : ""}
+      ${importing ? `<p role="status">Importing… keep this page open.</p>` : ""}
+      ${report.length ? `<div role="status">${report.map(l => `<div>${esc(l)}</div>`).join("")}</div>` : ""}
+    </div>`;
+
+function transferHandlers(){
+  const input = $("#csvFile");
+  document.querySelectorAll("[data-export]").forEach(b => b.onclick = () => download(b.dataset.export));
+  document.querySelectorAll("[data-import]").forEach(b => b.onclick = () => { input.dataset.kind = b.dataset.import; input.click(); });
+  input.onchange = async () => {
+    if (!input.files[0]) return;
+    await readImport(input.dataset.kind, input.files[0]); document.activeElement?.blur(); setupView();
+  };
+  $("#csvGo") && ($("#csvGo").onclick = runImport);
+  $("#csvCancel") && ($("#csvCancel").onclick = e => { pending = null; e.target.blur(); setupView(); });
+}
+
 let editing = ""; // "bay:CODE" or "person:ID" while that row is open in Setup
 function setupView(){
   if ($("#addBay") && document.activeElement?.closest("form")) return;
@@ -352,6 +466,7 @@ function setupView(){
     <h3>People</h3>
     <form id="addP" class="row card"><input id="pn" class="grow" placeholder="Name" required aria-label="Name"><input id="pp" inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="4-digit PIN" required autocomplete="off" aria-label="4-digit PIN"><button class="primary">Add person</button></form>
     <div class="card">${people.map(p=> editing === "person:"+p.id ? `<form class="row" style="padding:4px 0" data-personform="${esc(p.id)}"><input class="grow" value="${esc(p.name)}" required maxlength="60" aria-label="Name"><input inputmode="numeric" maxlength="4" pattern="\\d{4}" title="Four digits" placeholder="New PIN (optional)" autocomplete="off" style="width:170px" aria-label="New PIN"><button class="primary">Save</button><button type="button" data-cancel>Cancel</button></form>` : `<div class="row" style="padding:4px 0"><span class="grow">${esc(p.name)}</span><button data-edit="person:${esc(p.id)}">Edit</button><button class="danger" data-p="${esc(p.id)}">Delete</button></div>`).join("") || "No people yet."}</div>
+    ${transferHtml()}
     <h3>Appearance</h3>
     <form class="card form" id="look" onsubmit="return false">
       <label>Company logo<input type="file" id="logoFile" accept="image/*"></label>
@@ -386,6 +501,7 @@ function setupView(){
     [order[i], order[j]] = [order[j], order[i]];
     btn.blur(); saveLook({rackOrder:order});
   });
+  transferHandlers();
   const show = what => { editing = what; document.activeElement?.blur(); setupView(); };
   document.querySelectorAll("[data-edit]").forEach(btn => btn.onclick = () => show(btn.dataset.edit));
   document.querySelectorAll("[data-cancel]").forEach(btn => btn.onclick = () => show(""));
@@ -439,7 +555,7 @@ function setupView(){
   });
 }
 
-window.addEventListener("hashchange", () => { editing = ""; draft = null; clearTimeout(back); if (!route().startsWith("bay-")) scanned = false; delete $("#view").dataset.bay; $("#view").innerHTML = ""; render(); });
+window.addEventListener("hashchange", () => { editing = ""; pending = null; report = []; draft = null; clearTimeout(back); if (!route().startsWith("bay-")) scanned = false; delete $("#view").dataset.bay; $("#view").innerHTML = ""; render(); });
 
 function signInView(message){
   draft = null; clearInterval(timerId); stopCam(); loaded = false; refresh.last = ""; role = "";
