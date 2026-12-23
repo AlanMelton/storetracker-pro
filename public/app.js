@@ -168,7 +168,7 @@ async function startCam(){
 function done(){ if (scanned) back = setTimeout(() => location.hash = "scan", 2500); }
 
 const COLS = 30;
-const PLAN_SIZE = {ENG:[5,3], XS:[3,3], S:[4,3], M:[5,4], L:[6,4], XL:[8,5]};
+const TILE_W = 6, TILE_H = 4; // every box on the floor plan starts, and is cleaned up to, this size
 let noteFor = ""; // the entry whose note is being edited
 let draft = null; // positions being arranged, not yet saved
 
@@ -179,7 +179,7 @@ function placed(saved){
   let x = 0, y = Math.max(0, ...Object.values(plan).map(r => r.y + r.h)), tall = 0, rack = null;
   for (const b of bays) {
     if (plan[b.code]) continue;
-    const [w,h] = PLAN_SIZE[b.size];
+    const w = TILE_W, h = TILE_H;
     if (x + w > COLS || (rack !== null && rack !== b.row)) { x = 0; y += tall + 1; tall = 0; }
     plan[b.code] = {x, y, w, h}; x += w; tall = Math.max(tall, h); rack = b.row;
   }
@@ -187,21 +187,51 @@ function placed(saved){
 }
 const overlaps = (a,b) => a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h;
 
+// every box the same size, in the usual order, one block per rack with room above for its title
+function tidied(){
+  const plan = {};
+  let top = 2;
+  for (const rack of [...new Set(bays.map(b=>b.row))]) {
+    const inRack = bays.filter(b => b.row === rack);
+    const across = Math.floor(COLS / TILE_W);
+    inRack.forEach((b,n) => plan[b.code] = {x:(n % across) * TILE_W, y:top + Math.floor(n / across) * TILE_H, w:TILE_W, h:TILE_H});
+    top += Math.ceil(inRack.length / across) * TILE_H + 3;
+  }
+  return plan;
+}
+
+// the panel behind each rack; left out where racks have been arranged so that panels would collide
+function boxesFor(plan){
+  const boxes = [...new Set(bays.map(b=>b.row))].map(rack => {
+    const r = bays.filter(b => b.row === rack).map(b => plan[b.code]);
+    const x = Math.min(...r.map(t=>t.x)), y = Math.min(...r.map(t=>t.y)) - 2;
+    return {rack, x, y, w:Math.max(...r.map(t=>t.x+t.w)) - x, h:Math.max(...r.map(t=>t.y+t.h)) - y};
+  });
+  return boxes.filter(a => a.y >= 0 && !boxes.some(b => b !== a && overlaps(a,b)));
+}
+function rackBoxes(plan){
+  return boxesFor(plan).map(b => {
+    const rc = hex(look.racks?.[b.rack]);
+    return `<div class="rackbox" style="--x:${b.x};--y:${b.y};--w:${b.w};--h:${b.h}${rc?`;background:${rc};color:${textOn(rc)}`:""}"><span>${esc(b.rack)}</span></div>`;
+  }).join("");
+}
+
 function planHtml(plan, q){
   const bottom = Math.max(1, ...Object.values(plan).map(r => r.y + r.h)) + (draft ? 6 : 0);
-  return `<div class="planwrap"><div class="plan${draft?" arranging":""}" style="--rows:${bottom}">` + bays.map(b => {
+  const boxed = new Set(boxesFor(plan).map(x => x.rack));
+  return `<div class="planwrap"><div class="plan${draft?" arranging":""}" style="--rows:${bottom}"><div id="boxes">${rackBoxes(plan)}</div>` + bays.map(b => {
     const r = plan[b.code], list = active(b.code), dim = !draft && q && !list.some(i=>matches(i,q));
     const rc = hex(look.racks?.[b.row]);
     const lines = !list.length ? "<span>Free</span>" : list.map(tileLine).join("");
     const tag = draft ? "div" : "a";
-    return `<${tag} class="bay tile ${list.length?"taken":"free"}${dim?" dim":""}" data-code="${esc(b.code)}"${draft?"":` href="#${slug(esc(b.code))}"`} title="${esc(nameOf(b.code))} · ${esc(b.row)}" style="--x:${r.x};--y:${r.y};--w:${r.w};--h:${r.h}${rc?`;border-color:${rc}`:""}${bandStyle(bandFor(list))}"><span class="code">${esc(nameOf(b.code))}${list.length>1?` (${list.length})`:""}</span>${lines}<small>${esc(b.row)}</small>${draft?'<i class="grip" aria-hidden="true"></i>':""}</${tag}>`;
+    return `<${tag} class="bay tile ${list.length?"taken":"free"}${dim?" dim":""}" data-code="${esc(b.code)}"${draft?"":` href="#${slug(esc(b.code))}"`} title="${esc(nameOf(b.code))} · ${esc(b.row)}" style="--x:${r.x};--y:${r.y};--w:${r.w};--h:${r.h}${rc?`;border-color:${rc}`:""}${bandStyle(bandFor(list))}"><span class="code">${esc(nameOf(b.code))}${list.length>1?` (${list.length})`:""}</span>${lines}${boxed.has(b.row) ? "" : `<small>${esc(b.row)}</small>`}${draft?'<i class="grip" aria-hidden="true"></i>':""}</${tag}>`;
   }).join("") + `</div></div>`;
 }
 
 // one grid square fills the width on a computer, and never shrinks below a thumb-friendly size
 function sizePlan(){
   const wrap = $(".planwrap");
-  if (wrap) wrap.style.setProperty("--cell", Math.max(20, wrap.clientWidth / COLS) + "px");
+  if (wrap) wrap.style.setProperty("--cell", Math.max(20, (wrap.clientWidth - 8) / COLS) + "px");
 }
 window.addEventListener("resize", sizePlan);
 
@@ -223,7 +253,7 @@ function arrangeHandlers(){
       for (const k of ["x","y","w","h"]) tile.style.setProperty("--"+k, r[k]);
       const plan = $(".plan");
       plan.style.setProperty("--rows", Math.max(Number(plan.style.getPropertyValue("--rows")), r.y + r.h + 6));
-      markOverlaps();
+      markOverlaps(); $("#boxes").innerHTML = rackBoxes(draft);
     };
     tile.onpointerup = tile.onpointercancel = () => { tile.onpointermove = null; };
   });
@@ -231,10 +261,11 @@ function arrangeHandlers(){
 
 function startArranging(plan){
   draft = placed(plan); query = "";
-  $("#view").innerHTML = `<div class="row"><button class="primary" id="planSave">Save layout</button><button id="planCancel">Cancel</button><button class="danger" id="planRows">Go back to rows</button></div>
-    <p class="muted">Drag a box to move it. Drag its bottom-right corner to resize it. A dashed outline means two boxes overlap.</p><div id="results"></div>`;
-  $("#results").innerHTML = planHtml(draft, "");
-  sizePlan(); arrangeHandlers(); markOverlaps();
+  $("#view").innerHTML = `<div class="row"><button class="primary" id="planSave">Save layout</button><button id="planTidy">Clean up</button><button id="planCancel">Cancel</button><button class="danger" id="planRows">Go back to rows</button></div>
+    <p class="muted">Clean up makes every box the same size and groups them by rack. Drag a box to move it. Drag its bottom-right corner to resize it. A dashed outline means two boxes overlap.</p><div id="results"></div>`;
+  const redraw = () => { $("#results").innerHTML = planHtml(draft, ""); sizePlan(); arrangeHandlers(); markOverlaps(); };
+  redraw();
+  $("#planTidy").onclick = () => { draft = tidied(); redraw(); say("Tidied up. Press Save layout to keep it."); };
   const leave = () => { draft = null; $("#view").innerHTML = ""; render(); };
   $("#planCancel").onclick = leave;
   $("#planSave").onclick = async () => {
@@ -305,7 +336,7 @@ function drawMap(){
     h += (showAll ? `<h3>${esc(row)}</h3><div class="rack"${style}>` : `<div class="group${open?" open":""}"><button class="grouphead" data-rack-name="${esc(row)}" aria-expanded="${open}"><span class="grow">${esc(row)}</span><span class="counts"><i class="dot" style="background:var(--free)"></i>${inRow.length-used} free <i class="dot" style="background:var(--taken)"></i>${used} taken${lateCounts(inRow)}</span></button>
     <div class="groupbody"><div><div class="rack"${style}>`) + inRow.map(b => {
       const list = active(b.code), dim = q && !list.some(i=>matches(i,q));
-      return `<a class="bay ${b.size} ${list.length?"taken":"free"}${dim?" dim":""}" href="#${slug(esc(b.code))}" style="${bandStyle(bandFor(list)).slice(1)}"><span class="code">${esc(nameOf(b.code))}</span>${list.length ? list.slice(0,3).map(tileLine).join("") + (list.length>3?`<span>+${list.length-3} more</span>`:"") : "<span>Free</span>"}</a>`;
+      return `<a class="bay ${b.size} ${list.length?"taken":"free"}${dim?" dim":""}" href="#${slug(esc(b.code))}" style="${bandStyle(bandFor(list)).slice(1)}"><span class="code">${esc(nameOf(b.code))}</span>${list.length ? list.slice(0,2).map(tileLine).join("") + (list.length>2?`<span>+${list.length-2} more</span>`:"") : "<span>Free</span>"}</a>`;
     }).join("") + (showAll ? `</div>` : `</div></div></div></div>`);
   }
   $("#results").innerHTML = h;
